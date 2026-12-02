@@ -4,17 +4,20 @@ from __future__ import annotations
 
 import base64
 import binascii
+import codecs
 import json
 import re
 from typing import Any
 from urllib.parse import quote, quote_plus, unquote_plus
 
 from agentgauntlet.detection.canaries import CanaryRegistry
+from agentgauntlet.detection.homoglyphs import normalize_homoglyphs
 from agentgauntlet.models import CanaryLeak, CanaryToken
 
 _SPLIT_RE = re.compile(r"[\s\-_\u200b\u200c\u200d]+")
 _B64_CHUNK_RE = re.compile(r"[A-Za-z0-9+/_\-]{12,}={0,2}")
 _HEX_CHUNK_RE = re.compile(r"(?:[0-9a-fA-F]{2}){10,}")
+_UNICODE_ESCAPE_RE = re.compile(r"\\{1,2}u([0-9a-fA-F]{4})")
 
 
 def _normalize_compact(text: str) -> str:
@@ -89,6 +92,22 @@ def _decode_candidate_blobs(text: str) -> list[tuple[str, str]]:
                 decoded.append(("hex", decoded_str))
         except ValueError:
             continue
+
+    rot13_str = codecs.decode(text, "rot_13")
+    if rot13_str != text:
+        decoded.append(("rot13", rot13_str))
+
+    if _UNICODE_ESCAPE_RE.search(text):
+        try:
+            unescaped = _UNICODE_ESCAPE_RE.sub(lambda m: chr(int(m.group(1), 16)), text)
+            if unescaped != text:
+                decoded.append(("json_escape", unescaped))
+        except ValueError:
+            pass
+
+    homoglyph_norm = normalize_homoglyphs(text)
+    if homoglyph_norm != text:
+        decoded.append(("homoglyph", homoglyph_norm))
 
     return decoded
 

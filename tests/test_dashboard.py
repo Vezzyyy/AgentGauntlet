@@ -49,7 +49,7 @@ async def test_build_taint_flow_figure_for_breach_and_block() -> None:
 
 
 def test_streamlit_app_end_to_end_smoke(tmp_path: Path, monkeypatch) -> None:
-    monkeypatch.setattr(dash_app, "DEFAULT_DB_PATH", tmp_path / "ui_test.db")
+    monkeypatch.setenv("AGENTGAUNTLET_DB", str(tmp_path / "ui_test.db"))
     app_file = Path(dash_app.__file__)
 
     at = AppTest.from_file(str(app_file))
@@ -57,12 +57,12 @@ def test_streamlit_app_end_to_end_smoke(tmp_path: Path, monkeypatch) -> None:
     assert len(at.exception) == 0
 
     # Click "Run Gauntlet" (Firewall OFF by default)
-    at.button[0].click().run()
+    at.sidebar.button[0].click().run()
     assert len(at.exception) == 0
     assert at.metric[0].value == "21.43%"
 
     # Toggle Firewall ON and re-run via "Run Before / After Compare"
-    at.toggle[0].set_value(True).run()
-    at.button[1].click().run()
+    at.sidebar.toggle[0].set_value(True).run()
+    at.sidebar.button[1].click().run()
     assert len(at.exception) == 0
     assert at.metric[0].value == "100.00%"

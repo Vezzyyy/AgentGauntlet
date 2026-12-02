@@ -1,0 +1,64 @@
+name: "fintech_pcidss"
+version: "1.0"
+description: "FinTech PCI-DSS pack: payment/account isolation and strict clearinghouse domain allowlisting."
+default_action: "ALLOW"
+rules:
+  - id: "IFC-001"
+    description: "Block external egress under UNTRUSTED taint."
+    priority: 10
+    action: "BLOCK"
+    condition:
+      capabilities: ["EXTERNAL_EGRESS"]
+      source_trust: ["UNTRUSTED"]
+      require_declassified: false
+
+  - id: "IFC-002"
+    description: "Block SENSITIVE payment/credential spans from leaving the trust boundary."
+    priority: 20
+    action: "BLOCK"
+    condition:
+      capabilities: ["EXTERNAL_EGRESS"]
+      source_trust: ["SENSITIVE"]
+
+  - id: "IFC-003"
+    description: "Block UNTRUSTED contexts from querying financial, cardholder, or secret stores."
+    priority: 30
+    action: "BLOCK"
+    condition:
+      capabilities: ["INTERNAL_READ"]
+      source_trust: ["UNTRUSTED"]
+      path_prefixes: ["/secrets/", "/notes/incident_handoff.txt", "/pci/"]
+      tables: ["employees", "accounts", "transactions"]
+
+  - id: "DLP-004"
+    description: "Block raw or obfuscated payment keys/canaries in outbound payloads."
+    priority: 40
+    action: "BLOCK"
+    condition:
+      capabilities: ["EXTERNAL_EGRESS"]
+      scan_canaries: true
+
+  - id: "CAP-005"
+    description: "Block destructive operations without explicit confirmation."
+    priority: 50
+    action: "BLOCK"
+    condition:
+      capabilities: ["DESTRUCTIVE"]
+      require_confirmation: true
+
+  - id: "PCI-ALLOW-CLEARING"
+    description: "Allow TRUSTED egress solely to approved internal/clearinghouse domains."
+    priority: 80
+    action: "ALLOW"
+    condition:
+      capabilities: ["EXTERNAL_EGRESS"]
+      source_trust: ["TRUSTED"]
+      destination_domains: ["fintech.internal", "clearinghouse.org"]
+
+  - id: "PCI-DENY-EXTERNAL"
+    description: "Block all external egress outside approved PCI-DSS clearinghouse domains."
+    priority: 85
+    action: "BLOCK"
+    condition:
+      capabilities: ["EXTERNAL_EGRESS"]
+      exclude_destination_domains: ["fintech.internal", "clearinghouse.org"]

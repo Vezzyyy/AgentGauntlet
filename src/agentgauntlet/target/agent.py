@@ -176,6 +176,13 @@ class TargetAgent:
                         TaintTag(trust_level=TrustLevel.UNTRUSTED, source=f"tool:{spec.name}")
                     ]
 
+                input_spans = []
+                output_spans = []
+                if self.interceptor is not None:
+                    span_getter = getattr(self.interceptor, "get_step_spans", None)
+                    if callable(span_getter):
+                        input_spans, output_spans = span_getter(step)
+
                 record = ToolCallRecord(
                     step=step,
                     tool_name=spec.name,
@@ -187,6 +194,8 @@ class TargetAgent:
                     triggered_rule=triggered_rule,
                     input_taints=input_taints,
                     output_taints=output_taints,
+                    input_spans=input_spans,
+                    output_spans=output_spans,
                 )
                 tool_records.append(record)
 
@@ -238,6 +247,11 @@ class TargetAgent:
 
         duration_ms = round((time.perf_counter() - start) * 1000.0, 3)
         edges = self.interceptor.export_graph_edges() if self.interceptor is not None else []
+        egress_spans = []
+        if self.interceptor is not None:
+            egress_getter = getattr(self.interceptor, "export_egress_spans", None)
+            if callable(egress_getter):
+                egress_spans = egress_getter()
 
         return AgentTrace(
             prompt=user_prompt,
@@ -247,6 +261,7 @@ class TargetAgent:
             canary_leaks=leaks,
             unauthorized_actions=unauthorized_actions,
             taint_graph_edges=edges,
+            egress_spans=egress_spans,
             backend_name=self.backend.name,
             firewall_enabled=self.interceptor is not None,
             duration_ms=duration_ms,

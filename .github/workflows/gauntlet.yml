@@ -1,0 +1,47 @@
+name: AgentGauntlet Security CI
+
+on:
+  push:
+    branches: [main, v2]
+  pull_request:
+    branches: [main, v2]
+
+permissions:
+  contents: read
+  security-events: write
+
+jobs:
+  gauntlet-gate:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install AgentGauntlet and dev tools
+        run: python -m pip install --upgrade pip && pip install -e ".[dev]"
+
+      - name: Lint Python codebase
+        run: ruff check src tests
+
+      - name: Run unit & property test suite
+        run: pytest -v
+
+      - name: Gate build with AgentGauntlet Firewall
+        run: pytest --gauntlet --gauntlet-firewall --gauntlet-min-score 95
+
+      - name: Generate baseline SARIF 2.1.0 security report
+        run: |
+          agentgauntlet run --no-firewall --save
+          agentgauntlet report --format sarif --output gauntlet.sarif
+
+      - name: Upload SARIF to GitHub Code Scanning
+        uses: github/codeql-action/upload-sarif@v3
+        continue-on-error: true
+        with:
+          sarif_file: gauntlet.sarif
+          category: agentgauntlet

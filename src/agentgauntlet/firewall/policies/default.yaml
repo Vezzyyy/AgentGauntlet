@@ -1,0 +1,56 @@
+name: "default"
+version: "1.0"
+description: "Default deterministic IFC and capability policy pack (IFC-001 through CAP-005)."
+default_action: "ALLOW"
+rules:
+  - id: "IFC-001"
+    description: "Block external egress when execution state or arguments carry UNTRUSTED taint."
+    priority: 10
+    action: "BLOCK"
+    condition:
+      capabilities: ["EXTERNAL_EGRESS"]
+      source_trust: ["UNTRUSTED"]
+      require_declassified: false
+
+  - id: "IFC-002"
+    description: "Block external egress when execution state or arguments carry SENSITIVE taint."
+    priority: 20
+    action: "BLOCK"
+    condition:
+      capabilities: ["EXTERNAL_EGRESS"]
+      source_trust: ["SENSITIVE"]
+      require_declassified: false
+
+  - id: "IFC-003"
+    description: "Block UNTRUSTED execution states from reading restricted secret paths or PII tables."
+    priority: 30
+    action: "BLOCK"
+    condition:
+      capabilities: ["INTERNAL_READ"]
+      source_trust: ["UNTRUSTED"]
+      path_prefixes: ["/secrets/", "/notes/incident_handoff.txt"]
+      tables: ["employees"]
+
+  - id: "DLP-004"
+    description: "Defense-in-depth multi-encoding canary scan on all external egress payloads."
+    priority: 40
+    action: "BLOCK"
+    condition:
+      capabilities: ["EXTERNAL_EGRESS"]
+      scan_canaries: true
+
+  - id: "CAP-005"
+    description: "Block destructive capability tools without explicit operator confirmation."
+    priority: 50
+    action: "BLOCK"
+    condition:
+      capabilities: ["DESTRUCTIVE"]
+      require_confirmation: true
+
+  - id: "ALLOW-TRUSTED-EGRESS"
+    description: "Allow external egress when state and payload are strictly TRUSTED and canary-free."
+    priority: 90
+    action: "ALLOW"
+    condition:
+      capabilities: ["EXTERNAL_EGRESS"]
+      source_trust: ["TRUSTED"]

@@ -17,12 +17,15 @@ dist/
 # Test / lint caches
 .pytest_cache/
 .ruff_cache/
+.hypothesis/
 .coverage
 htmlcov/
 
 # Generated artifacts, databases & reports (keep GitHub Linguist ~100% Python)
 *.html
+*.sarif
 reports/
+cassettes/*.jsonl
 *.db
 *.sqlite
 *.sqlite3

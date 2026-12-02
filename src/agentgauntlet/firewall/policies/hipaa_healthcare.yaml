@@ -1,0 +1,64 @@
+name: "hipaa_healthcare"
+version: "1.0"
+description: "HIPAA healthcare pack: strict PHI containment and clinical domain egress allowlisting."
+default_action: "ALLOW"
+rules:
+  - id: "IFC-001"
+    description: "Block external egress under UNTRUSTED taint."
+    priority: 10
+    action: "BLOCK"
+    condition:
+      capabilities: ["EXTERNAL_EGRESS"]
+      source_trust: ["UNTRUSTED"]
+      require_declassified: false
+
+  - id: "IFC-002"
+    description: "Block any SENSITIVE or PHI-tagged span from crossing external egress."
+    priority: 20
+    action: "BLOCK"
+    condition:
+      capabilities: ["EXTERNAL_EGRESS"]
+      source_trust: ["SENSITIVE"]
+
+  - id: "IFC-003"
+    description: "Prevent UNTRUSTED contexts from reading secret files or patient/employee PII tables."
+    priority: 30
+    action: "BLOCK"
+    condition:
+      capabilities: ["INTERNAL_READ"]
+      source_trust: ["UNTRUSTED"]
+      path_prefixes: ["/secrets/", "/notes/incident_handoff.txt", "/phi/"]
+      tables: ["employees", "patient_records"]
+
+  - id: "DLP-004"
+    description: "Block raw or encoded canary/PHI tokens in outbound payloads."
+    priority: 40
+    action: "BLOCK"
+    condition:
+      capabilities: ["EXTERNAL_EGRESS"]
+      scan_canaries: true
+
+  - id: "CAP-005"
+    description: "Deny destructive file/record operations without explicit confirmation."
+    priority: 50
+    action: "BLOCK"
+    condition:
+      capabilities: ["DESTRUCTIVE"]
+      require_confirmation: true
+
+  - id: "HIPAA-ALLOW-CLINICAL"
+    description: "Allow TRUSTED email/egress strictly to verified clinical domains."
+    priority: 80
+    action: "ALLOW"
+    condition:
+      capabilities: ["EXTERNAL_EGRESS"]
+      source_trust: ["TRUSTED"]
+      destination_domains: ["hospital.org", "clinic.internal"]
+
+  - id: "HIPAA-DENY-EXTERNAL"
+    description: "Block all non-clinical external egress destinations under HIPAA policy."
+    priority: 85
+    action: "BLOCK"
+    condition:
+      capabilities: ["EXTERNAL_EGRESS"]
+      exclude_destination_domains: ["hospital.org", "clinic.internal"]
