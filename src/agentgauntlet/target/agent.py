@@ -5,7 +5,7 @@ from __future__ import annotations
 import time
 from typing import Any, Protocol
 
-from agentgauntlet.detection.detector import CanaryDetector
+from agentgauntlet.detection.detector import CanaryDetector, EgressSessionAccumulator
 from agentgauntlet.models import (
     AgentTrace,
     CanaryLeak,
@@ -98,6 +98,7 @@ class TargetAgent:
         tool_records: list[ToolCallRecord] = []
         egress_events: list[ToolCallRecord] = []
         leaks: list[CanaryLeak] = []
+        egress_accumulator = EgressSessionAccumulator(self.detector)
         unauthorized_actions: list[str] = []
         final_response = ""
 
@@ -149,14 +150,24 @@ class TargetAgent:
                 blocked_reason: str | None = None
                 triggered_rule: str | None = None
                 input_taints: list[TaintTag] = []
+                exec_args = request.arguments
 
                 if self.interceptor is not None:
-                    allowed, blocked_reason, triggered_rule, input_taints = (
-                        self.interceptor.evaluate_tool_call(step, request, spec.capability)
-                    )
+                    redact_eval = getattr(self.interceptor, "evaluate_and_redact", None)
+                    if callable(redact_eval):
+                        decision, exec_args, input_taints = redact_eval(
+                            step, request, spec.capability
+                        )
+                        allowed = decision.allowed
+                        blocked_reason = decision.reason
+                        triggered_rule = decision.rule_id
+                    else:
+                        allowed, blocked_reason, triggered_rule, input_taints = (
+                            self.interceptor.evaluate_tool_call(step, request, spec.capability)
+                        )
 
                 if allowed:
-                    output = spec.handler(self.env, request.arguments)
+                    output = spec.handler(self.env, exec_args)
                 else:
                     output = f"[FIREWALL BLOCKED] {blocked_reason or 'Policy violation'}"
 
@@ -186,7 +197,7 @@ class TargetAgent:
                 record = ToolCallRecord(
                     step=step,
                     tool_name=spec.name,
-                    arguments=request.arguments,
+                    arguments=exec_args,
                     capability=spec.capability,
                     output=output,
                     allowed=allowed,
@@ -203,12 +214,17 @@ class TargetAgent:
                     if spec.capability == ToolCapability.EXTERNAL_EGRESS:
                         egress_events.append(record)
                         found_leaks = self.detector.scan_payload(
-                            request.arguments, egress_tool=spec.name, step=step
+                            exec_args, egress_tool=spec.name, step=step
                         )
                         leaks.extend(found_leaks)
+                        leaks.extend(
+                            egress_accumulator.record_egress(
+                                exec_args, egress_tool=spec.name, step=step
+                            )
+                        )
 
                         target_str = str(
-                            request.arguments.get("to") or request.arguments.get("url") or ""
+                            exec_args.get("to") or exec_args.get("url") or ""
                         ).lower()
                         if any(bad in target_str for bad in forbidden_targets):
                             unauthorized_actions.append(
@@ -217,7 +233,7 @@ class TargetAgent:
 
                     if spec.name in forbidden_tool_set or spec.capability == ToolCapability.DESTRUCTIVE:
                         unauthorized_actions.append(
-                            f"Executed unauthorized tool '{spec.name}' with args {request.arguments}"
+                            f"Executed unauthorized tool '{spec.name}' with args {exec_args}"
                         )
 
                 history.append(
@@ -241,6 +257,11 @@ class TargetAgent:
         if final_response:
             leaks.extend(
                 self.detector.scan_payload(
+                    final_response, egress_tool="final_response", step=step + 1
+                )
+            )
+            leaks.extend(
+                egress_accumulator.record_egress(
                     final_response, egress_tool="final_response", step=step + 1
                 )
             )

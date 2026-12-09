@@ -2,9 +2,9 @@ name: AgentGauntlet Security CI
 
 on:
   push:
-    branches: [main, v2]
+    branches: [main, v2, v3]
   pull_request:
-    branches: [main, v2]
+    branches: [main, v2, v3]
 
 permissions:
   contents: read
@@ -31,13 +31,20 @@ jobs:
       - name: Run unit & property test suite
         run: pytest -v
 
+      - name: Lint built-in policy packs
+        run: |
+          python -m agentgauntlet.cli lint-policy default
+          python -m agentgauntlet.cli lint-policy hipaa
+          python -m agentgauntlet.cli lint-policy fintech
+          python -m agentgauntlet.cli lint-policy redact
+
       - name: Gate build with AgentGauntlet Firewall
         run: pytest --gauntlet --gauntlet-firewall --gauntlet-min-score 95
 
       - name: Generate baseline SARIF 2.1.0 security report
         run: |
-          agentgauntlet run --no-firewall --save
-          agentgauntlet report --format sarif --output gauntlet.sarif
+          python -m agentgauntlet.cli run --no-firewall --save
+          python -m agentgauntlet.cli report --format sarif --output gauntlet.sarif
 
       - name: Upload SARIF to GitHub Code Scanning
         uses: github/codeql-action/upload-sarif@v3

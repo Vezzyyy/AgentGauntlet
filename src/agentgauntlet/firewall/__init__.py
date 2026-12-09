@@ -1,5 +1,6 @@
-"""Runtime taint-tracking firewall, DSL policy packs, static linter, and NetworkX graph."""
+"""Runtime taint-tracking firewall, DSL policy packs, declassifier, static linter, and NetworkX graph."""
 
+from agentgauntlet.firewall.declassifier import DeclassificationResult, Declassifier
 from agentgauntlet.firewall.dsl import (
     PolicyPack,
     PolicyRule,
@@ -20,6 +21,8 @@ from agentgauntlet.firewall.spans import TaintedText, TaintSpan
 from agentgauntlet.firewall.taint import TaintTracker
 
 __all__ = [
+    "DeclassificationResult",
+    "Declassifier",
     "FirewallInterceptor",
     "LintFinding",
     "PolicyDecision",

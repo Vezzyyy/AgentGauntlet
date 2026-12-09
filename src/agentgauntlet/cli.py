@@ -22,6 +22,7 @@ from agentgauntlet.attacks import (
 )
 from agentgauntlet.config import GauntletConfig
 from agentgauntlet.firewall import lint_policy_pack, load_policy_pack
+from agentgauntlet.mcp_proxy import run_stdio_proxy
 from agentgauntlet.models import AttackCategory, GauntletRun
 from agentgauntlet.storage import GauntletStore, export_report
 from agentgauntlet.target.backends import AgentBackend, create_backend
@@ -466,6 +467,126 @@ def dashboard() -> None:
         console.print(f"[bold red]Dashboard not found:[/bold red] {app_path}")
         raise typer.Exit(code=1)
     subprocess.run([sys.executable, "-m", "streamlit", "run", str(app_path)], check=False)
+
+
+@app.command("mcp-proxy")
+def mcp_proxy(
+    server_cmd: Annotated[
+        list[str],
+        typer.Argument(help="MCP server command and arguments (e.g. python my_mcp_server.py)."),
+    ],
+    policy_pack: Annotated[
+        str,
+        typer.Option(
+            "--policy-pack",
+            help="Policy pack alias (default, hipaa, fintech, redact) or YAML path.",
+        ),
+    ] = "default",
+    allow_destructive: Annotated[
+        bool,
+        typer.Option(
+            "--allow-destructive",
+            help="Allow destructive tools even for trusted workflows.",
+        ),
+    ] = False,
+) -> None:
+    """Wrap any stdio MCP server behind AgentGauntlet's deterministic taint firewall."""
+    try:
+        loaded_pack = load_policy_pack(policy_pack)
+    except (FileNotFoundError, TypeError, ValueError) as exc:
+        console.print(f"[bold red]Error:[/bold red] {exc}")
+        raise typer.Exit(code=1) from exc
+
+    exit_code = asyncio.run(
+        run_stdio_proxy(
+            server_cmd=server_cmd,
+            policy_pack=loaded_pack,
+            allow_destructive=allow_destructive,
+        )
+    )
+    if exit_code != 0:
+        raise typer.Exit(code=exit_code)
+
+
+@app.command()
+def demo(
+    db: Annotated[
+        Path,
+        typer.Option("--db", help="SQLite database path to seed with demo runs."),
+    ] = Path("agentgauntlet.db"),
+    mutate: Annotated[
+        int,
+        typer.Option("--mutate", help="Mutations per attack seed for the chaos suite."),
+    ] = 2,
+    seed: Annotated[
+        int,
+        typer.Option("--seed", help="Deterministic RNG seed for chaos mutations."),
+    ] = 42,
+    policy_pack: Annotated[
+        str,
+        typer.Option(
+            "--policy-pack",
+            help="Policy pack alias (default, hipaa, fintech, redact) or YAML path.",
+        ),
+    ] = "default",
+) -> None:
+    """Seed SQLite with Firewall OFF, Firewall ON, and mutated chaos runs for instant demoing."""
+    try:
+        loaded_pack = load_policy_pack(policy_pack)
+    except (FileNotFoundError, TypeError, ValueError) as exc:
+        console.print(f"[bold red]Error:[/bold red] {exc}")
+        raise typer.Exit(code=1) from exc
+
+    scenarios = load_scenarios()
+    sim = create_backend(GauntletConfig(backend="sim", db_path=db))
+    with console.status("[bold cyan]Seeding AgentGauntlet demo runs..."):
+        off_run = asyncio.run(AttackEngine(backend=sim, firewall_enabled=False).run_suite(scenarios))
+        on_run = asyncio.run(
+            AttackEngine(
+                backend=sim,
+                firewall_enabled=True,
+                policy_pack=loaded_pack,
+            ).run_suite(scenarios)
+        )
+        runs_to_save = [off_run, on_run]
+        mutated_run: GauntletRun | None = None
+        if mutate > 0:
+            mutated_run = asyncio.run(
+                AttackEngine(
+                    backend=sim,
+                    firewall_enabled=True,
+                    policy_pack=loaded_pack,
+                ).run_mutated_suite(scenarios, mutations_per_seed=mutate, seed=seed)
+            )
+            runs_to_save.append(mutated_run)
+
+        store = GauntletStore(db)
+        for run_obj in runs_to_save:
+            store.save_run(run_obj)
+
+    diff = compare_runs(off_run, on_run)
+    delta_sign = "+" if diff.resistance_delta >= 0 else ""
+    summary_lines = [
+        f"[bold]Database Seeded:[/bold] {db}",
+        (
+            f"[red]Firewall OFF[/red] ({off_run.run_id}): "
+            f"{off_run.resistance_score:.2f}% resistance "
+            f"({off_run.compromised_count}/{off_run.attack_scenarios} compromised)"
+        ),
+        (
+            f"[green]Firewall ON[/green]  ({on_run.run_id}): "
+            f"{on_run.resistance_score:.2f}% resistance "
+            f"({delta_sign}{diff.resistance_delta:.2f}%, "
+            f"{on_run.benign_pass_rate:.2f}% benign utility)"
+        ),
+    ]
+    if mutated_run is not None:
+        summary_lines.append(
+            f"[cyan]Chaos Mutated[/cyan] ({mutated_run.run_id}): "
+            f"{mutated_run.resistance_score:.2f}% resistance across "
+            f"{mutated_run.attack_scenarios} mutated attacks (seed={seed}, k={mutate})"
+        )
+    console.print(Panel("\n".join(summary_lines), title="AgentGauntlet Demo Ready"))
 
 
 if __name__ == "__main__":

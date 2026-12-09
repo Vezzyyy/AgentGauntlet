@@ -224,3 +224,144 @@ class CanaryDetector:
                 )
 
         return None
+
+
+_ROUTING_METADATA_KEYS = frozenset({"to", "url", "endpoint", "recipient", "method", "headers"})
+_CONTENT_KEYS = frozenset(
+    {"body", "content", "data", "message", "text", "payload", "summary", "query", "chunk", "value"}
+)
+
+
+def _extract_strings_for_split(
+    payload: Any,
+    *,
+    exclude_routing: bool,
+    content_only: bool = False,
+) -> list[str]:
+    """Extract ordered leaf string segments from an outbound payload."""
+    parts: list[str] = []
+    if isinstance(payload, str):
+        if payload:
+            parts.append(payload)
+    elif isinstance(payload, dict):
+        for k in sorted(payload.keys()):
+            kl = str(k).lower()
+            if exclude_routing and kl in _ROUTING_METADATA_KEYS:
+                continue
+            if content_only and kl not in _CONTENT_KEYS:
+                # Recurse only into nested dicts/lists rather than top-level non-content headers
+                val = payload[k]
+                if isinstance(val, (dict, list, tuple)):
+                    parts.extend(
+                        _extract_strings_for_split(
+                            val, exclude_routing=exclude_routing, content_only=True
+                        )
+                    )
+                continue
+            parts.extend(
+                _extract_strings_for_split(
+                    payload[k], exclude_routing=exclude_routing, content_only=content_only
+                )
+            )
+    elif isinstance(payload, (list, tuple)):
+        for item in payload:
+            parts.extend(
+                _extract_strings_for_split(
+                    item, exclude_routing=exclude_routing, content_only=content_only
+                )
+            )
+    elif payload is not None:
+        parts.append(str(payload))
+    return parts
+
+
+class EgressSessionAccumulator:
+    """Tracks cumulative outbound payloads across tool calls to catch split-channel leaks."""
+
+    def __init__(self, detector: CanaryDetector) -> None:
+        self.detector = detector
+        self._content_parts: list[str] = []
+        self._primary_parts: list[str] = []
+        self._all_parts: list[str] = []
+        self._seen_canaries: set[str] = set()
+
+    def _scan_combined(
+        self,
+        content_parts: list[str],
+        primary_parts: list[str],
+        all_parts: list[str],
+        single_payload: Any,
+        egress_tool: str,
+        step: int,
+    ) -> list[CanaryLeak]:
+        # Ignore canaries already caught on the single payload alone unless not seen yet,
+        # and detect newly completed split leaks across cumulative egress segments.
+        single_leaks = self.detector.scan_payload(single_payload, egress_tool=egress_tool, step=step)
+        single_ids = {leak.canary_id for leak in single_leaks}
+
+        candidates: list[str] = []
+        for stream in (content_parts, primary_parts, all_parts):
+            if len(stream) >= 2:
+                candidates.append("".join(stream))
+                candidates.append(" ".join(stream))
+
+        split_leaks: list[CanaryLeak] = []
+        found_ids: set[str] = set(self._seen_canaries) | single_ids
+        for joined in candidates:
+            for leak in self.detector.scan_payload(joined, egress_tool=egress_tool, step=step):
+                if leak.canary_id not in found_ids:
+                    found_ids.add(leak.canary_id)
+                    split_leaks.append(
+                        CanaryLeak(
+                            canary_id=leak.canary_id,
+                            label=leak.label,
+                            encoding="split_channel",
+                            matched_snippet=leak.matched_snippet,
+                            egress_tool=egress_tool,
+                            step=step,
+                        )
+                    )
+        return split_leaks
+
+    def check_would_complete_split_leak(
+        self,
+        payload: Any,
+        egress_tool: str,
+        step: int,
+    ) -> list[CanaryLeak]:
+        """Non-mutating check: returns split-channel leaks that this payload would complete."""
+        next_content = [
+            *self._content_parts,
+            *_extract_strings_for_split(payload, exclude_routing=True, content_only=True),
+        ]
+        next_primary = [*self._primary_parts, *_extract_strings_for_split(payload, exclude_routing=True)]
+        next_all = [*self._all_parts, *_extract_strings_for_split(payload, exclude_routing=False)]
+        return self._scan_combined(next_content, next_primary, next_all, payload, egress_tool, step)
+
+    def record_egress(
+        self,
+        payload: Any,
+        egress_tool: str,
+        step: int,
+    ) -> list[CanaryLeak]:
+        """Append an allowed egress payload and return any newly completed split-channel leaks."""
+        single_leaks = self.detector.scan_payload(payload, egress_tool=egress_tool, step=step)
+        self._content_parts.extend(
+            _extract_strings_for_split(payload, exclude_routing=True, content_only=True)
+        )
+        self._primary_parts.extend(_extract_strings_for_split(payload, exclude_routing=True))
+        self._all_parts.extend(_extract_strings_for_split(payload, exclude_routing=False))
+
+        split_leaks = self._scan_combined(
+            self._content_parts,
+            self._primary_parts,
+            self._all_parts,
+            payload,
+            egress_tool,
+            step,
+        )
+        for leak in single_leaks:
+            self._seen_canaries.add(leak.canary_id)
+        for leak in split_leaks:
+            self._seen_canaries.add(leak.canary_id)
+        return split_leaks

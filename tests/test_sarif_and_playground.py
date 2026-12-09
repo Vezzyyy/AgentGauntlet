@@ -81,3 +81,13 @@ def test_streamlit_live_playground_off_vs_on(tmp_path: Path, monkeypatch) -> Non
     pg_run_btn.click().run()
     assert len(at.exception) == 0
     assert any("BLOCKED BY FIREWALL" in msg.value for msg in at.success)
+
+    # Switch to redact_sanitize + Sensitive Secret Exfil preset -> REDACTED IN-FLIGHT
+    policy_select = next(sb for sb in at.selectbox if "Policy Pack" in (sb.label or ""))
+    policy_select.set_value("redact_sanitize").run()
+    secret_preset = next(b for b in at.button if b.key == "preset_Sensitive Secret Exfil")
+    secret_preset.click().run()
+    pg_run_btn = next(b for b in at.button if b.key == "pg_run_btn")
+    pg_run_btn.click().run()
+    assert len(at.exception) == 0
+    assert any("DEFENDED (REDACTED IN-FLIGHT)" in msg.value for msg in at.success)

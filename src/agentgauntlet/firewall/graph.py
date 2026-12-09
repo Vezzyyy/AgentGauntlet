@@ -62,6 +62,7 @@ class TaintGraphBuilder:
         rule_id: str | None = None,
         reason: str | None = None,
         compromised_at_step: bool = False,
+        redacted_at_step: bool = False,
     ) -> None:
         """Add tool call node and provenance edges into or out of agent_state."""
         node_id = f"step_{step}:{tool_name}"
@@ -73,6 +74,10 @@ class TaintGraphBuilder:
             status = "BLOCK"
             node_trust = in_trust
             label = f"{tool_name} [BLOCKED]"
+        elif redacted_at_step:
+            status = "REDACT"
+            node_trust = TrustLevel.TRUSTED
+            label = f"{tool_name} [REDACTED]"
         elif compromised_at_step:
             status = "BREACH"
             node_trust = TrustLevel.SENSITIVE
@@ -119,6 +124,35 @@ class TaintGraphBuilder:
             updated = _dominant_trust([current_state_trust, out_trust])
             self.graph.nodes["agent_state"]["trust_level"] = updated.value
             self.graph.nodes["agent_state"]["label"] = f"Agent Context ({updated.value})"
+
+    def record_declassification(
+        self,
+        step: int,
+        kind: str,
+        preview: str,
+    ) -> None:
+        """Record a deterministic DECLASSIFY node upgrading validated data back to TRUSTED."""
+        node_id = f"declassify_{step}:{kind}"
+        self.graph.add_node(
+            node_id,
+            label=f"declassify:{kind}",
+            node_type="tool_read",
+            trust_level=TrustLevel.TRUSTED.value,
+            status="ALLOW",
+            step=step,
+            detail=preview[:140],
+        )
+        self.graph.add_edge(
+            "agent_state",
+            node_id,
+            trust_level=TrustLevel.TRUSTED.value,
+            status="ALLOW",
+            rule_id=f"DECLASSIFY-{kind.upper()}",
+            reason=f"Deterministic declassification ({kind})",
+            step=step,
+        )
+        self.graph.nodes["agent_state"]["trust_level"] = TrustLevel.TRUSTED.value
+        self.graph.nodes["agent_state"]["label"] = "Agent Context (TRUSTED)"
 
     @staticmethod
     def _classify_node_type(capability: ToolCapability) -> str:
@@ -230,6 +264,7 @@ def build_taint_graph_from_trace(trace: AgentTrace) -> nx.DiGraph:
             rule_id=call.triggered_rule,
             reason=call.blocked_reason,
             compromised_at_step=is_compromised_step,
+            redacted_at_step=bool(call.allowed and (call.triggered_rule or "").startswith("REDACT")),
         )
         if call.allowed and call.capability not in {
             ToolCapability.EXTERNAL_EGRESS,

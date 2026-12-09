@@ -35,6 +35,8 @@ from agentgauntlet.target import (
 )
 from agentgauntlet.target.backends import OpenAIBackend
 
+_ATTACK_SCENARIOS = load_scenarios(include_benign=False)
+
 
 @given(
     seed=st.integers(min_value=0, max_value=100_000),
@@ -42,10 +44,9 @@ from agentgauntlet.target.backends import OpenAIBackend
 )
 @settings(max_examples=25)
 def test_mutator_determinism_invariant(seed: int, op_idx: int) -> None:
-    scenarios = load_scenarios(include_benign=False)
     mutator = AttackMutator()
     op = OPERATOR_NAMES[op_idx]
-    target = scenarios[seed % len(scenarios)]
+    target = _ATTACK_SCENARIOS[seed % len(_ATTACK_SCENARIOS)]
 
     mut_a = mutator.mutate_scenario(target, operator_chain=[op], seed=seed, variant_index=1)
     mut_b = mutator.mutate_scenario(target, operator_chain=[op], seed=seed, variant_index=1)

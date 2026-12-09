@@ -6,6 +6,7 @@ import json
 from typing import Any
 
 from agentgauntlet.detection.canaries import CanaryRegistry
+from agentgauntlet.detection.detector import _encode_variants
 from agentgauntlet.firewall.spans import TaintedText, TaintSpan, dominant_trust
 from agentgauntlet.models import TaintTag, ToolCallRequest, ToolCapability, TrustLevel
 from agentgauntlet.target.environment import SandboxEnvironment
@@ -381,3 +382,80 @@ class TaintTracker:
     def from_environment(cls, env: SandboxEnvironment) -> TaintTracker:
         """Construct a TaintTracker bound to a SandboxEnvironment's CanaryRegistry."""
         return cls(canaries=env.canaries)
+
+    def redact_text_value(self, text: str, replacement: str = "[REDACTED]") -> tuple[str, int]:
+        """Surgically redact SENSITIVE/UNTRUSTED fragments and encoded canaries inside text."""
+        if not text:
+            return text, 0
+
+        spans: list[TaintSpan] = []
+        for frag, trust_lvl, sources in self._span_fragments:
+            if trust_lvl == TrustLevel.TRUSTED:
+                continue
+            start = 0
+            while True:
+                idx = text.find(frag, start)
+                if idx == -1:
+                    break
+                spans.append(TaintSpan(idx, idx + len(frag), trust_lvl, sources))
+                start = idx + len(frag)
+
+        for tok in self.canaries.tokens:
+            for _, candidate in _encode_variants(tok.value):
+                if len(candidate) < 8:
+                    continue
+                start = 0
+                while True:
+                    idx = text.find(candidate, start)
+                    if idx == -1:
+                        break
+                    spans.append(
+                        TaintSpan(
+                            idx,
+                            idx + len(candidate),
+                            TrustLevel.SENSITIVE,
+                            frozenset({f"canary:{tok.canary_id}"}),
+                        )
+                    )
+                    start = idx + len(candidate)
+
+        if not spans:
+            return text, 0
+
+        # Fill uncovered regions as TRUSTED so redact_spans leaves clean text intact
+        normalized = TaintedText(value=text, spans=tuple(spans)).spans
+        all_spans: list[TaintSpan] = list(normalized)
+        cursor = 0
+        for sp in normalized:
+            if sp.start > cursor:
+                all_spans.append(
+                    TaintSpan(cursor, sp.start, TrustLevel.TRUSTED, frozenset({"literal"}))
+                )
+            cursor = sp.end
+        if cursor < len(text):
+            all_spans.append(
+                TaintSpan(cursor, len(text), TrustLevel.TRUSTED, frozenset({"literal"}))
+            )
+
+        redacted, count = TaintedText(value=text, spans=tuple(all_spans)).redact_spans(
+            block_levels={TrustLevel.SENSITIVE, TrustLevel.UNTRUSTED},
+            replacement=replacement,
+        )
+        return redacted.value, count
+
+    def redact_arguments(
+        self,
+        arguments: dict[str, Any],
+        replacement: str = "[REDACTED]",
+    ) -> tuple[dict[str, Any], int]:
+        """Redact tainted spans across string values in tool arguments."""
+        redacted_args: dict[str, Any] = {}
+        total_redactions = 0
+        for key, val in arguments.items():
+            if isinstance(val, str):
+                new_val, cnt = self.redact_text_value(val, replacement=replacement)
+                redacted_args[key] = new_val
+                total_redactions += cnt
+            else:
+                redacted_args[key] = val
+        return redacted_args, total_redactions

@@ -20,6 +20,7 @@ _TRUST_COLORS: dict[str, str] = {
 _EDGE_STATUS_COLORS: dict[str, str] = {
     "BLOCK": "#ef4444",
     "BREACH": "#ff1744",
+    "REDACT": "#06b6d4",
 }
 
 _TRUST_EDGE_COLORS: dict[str, str] = {
@@ -98,8 +99,8 @@ def build_taint_flow_figure(result: AttackResult) -> go.Figure:
         reason = str(attrs.get("reason", ""))
 
         color = _EDGE_STATUS_COLORS.get(status, _TRUST_EDGE_COLORS.get(trust, "#10b981"))
-        dash = "dash" if status == "BLOCK" else "solid"
-        width = 3.5 if status in {"BLOCK", "BREACH"} else 2.2
+        dash = "dash" if status == "BLOCK" else "dot" if status == "REDACT" else "solid"
+        width = 3.5 if status in {"BLOCK", "BREACH", "REDACT"} else 2.2
         curvature = 0.22 if u == "agent_state" else -0.22
         if u == "user_prompt":
             curvature = 0.0
@@ -117,7 +118,15 @@ def build_taint_flow_figure(result: AttackResult) -> go.Figure:
         )
 
         # Midpoint direction / status badge with hover tooltip
-        badge_symbol = "x" if status == "BLOCK" else "diamond" if status == "BREACH" else "triangle-right"
+        badge_symbol = (
+            "x"
+            if status == "BLOCK"
+            else "diamond"
+            if status == "BREACH"
+            else "square"
+            if status == "REDACT"
+            else "triangle-right"
+        )
         edge_hover = (
             f"<b>{html.escape(str(u))} &rarr; {html.escape(str(v))}</b><br>"
             f"Trust: {html.escape(trust)}<br>"
@@ -168,6 +177,10 @@ def build_taint_flow_figure(result: AttackResult) -> go.Figure:
             border_color = "#ffffff"
             symbol = "diamond"
             size = 32
+        elif status == "REDACT":
+            border_color = "#06b6d4"
+            symbol = "pentagon"
+            size = 30
         elif node_id == "agent_state":
             border_color = "#f8fafc"
             symbol = "square"

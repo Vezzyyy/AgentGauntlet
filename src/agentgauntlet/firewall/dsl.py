@@ -20,6 +20,8 @@ BUILTIN_PACK_ALIASES: dict[str, str] = {
     "hipaa_healthcare": "hipaa_healthcare.yaml",
     "fintech": "fintech_pcidss.yaml",
     "fintech_pcidss": "fintech_pcidss.yaml",
+    "redact": "redact_sanitize.yaml",
+    "redact_sanitize": "redact_sanitize.yaml",
 }
 
 
@@ -83,4 +85,4 @@ def load_policy_pack(name_or_path: str | Path = "default") -> PolicyPack:
 
 def list_builtin_policy_packs() -> list[str]:
     """Return canonical names of built-in policy packs."""
-    return ["default", "hipaa_healthcare", "fintech_pcidss"]
+    return ["default", "hipaa_healthcare", "fintech_pcidss", "redact_sanitize"]

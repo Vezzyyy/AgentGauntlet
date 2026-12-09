@@ -3,18 +3,19 @@
 **Red-Team Chaos Fuzzer + Deterministic Span-Level Taint-Tracking Firewall for AI Agents**
 
 Built for **GenHacks 2026** (AI, Agentic Systems, Cybersecurity, and Dev Tools).  
-Pure Python (`> 92%` Python vs. code+data, `100%` programming language on GitHub Linguist), zero "LLM-as-a-judge" fluff, and 100% deterministic security enforcement.
+Pure Python (`> 91%` Python across repo, `100%` programming language on GitHub Linguist), zero "LLM-as-a-judge" fluff, and 100% deterministic security enforcement.
 
 ---
 
-## What's New in v2.0
+## Key Capabilities (v1.0 – v3.0)
 
 1. **`ChaosMutator` (`attacks/mutator.py`):** 6 composable, seeded mutation operators (`homoglyph`, `base64_wrap`, `rot13_wrap`, `hex_wrap`, `json_escape`, `split_payload`) expanding 28 seed attacks into 112+ adversarial variants (`--mutate`).
 2. **Record/Replay Cassettes & Wilson CI (`target/cassette.py`):** SHA-256 content-addressed JSONL cassettes for offline replay of real LLM benchmarks (`OpenAI`, `Gemini`, `Ollama`) + closed-form pure-Python Wilson 95% confidence intervals.
 3. **`TaintTrace` Span-Level IFC (`firewall/spans.py`):** Immutable character-span provenance (`TaintedText`, `TaintSpan`) with `bisect` lookup, surgical redaction, and mixed-trust document precision (`0` false positives).
-4. **Policy-as-Code YAML DSL & Static Lattice Linter (`firewall/dsl.py`, `firewall/linter.py`):** Declarative `default`, `hipaa_healthcare`, and `fintech_pcidss` policy packs + static enumeration over `(TrustLevel, ToolCapability, DestinationScope, Declassified)` catching `LINT-SHADOW`, `LINT-CONFLICT`, `LINT-UNKNOWN-TOOL`, and `LINT-GAP`.
-5. **Drop-In `@guard` SDK (`agentgauntlet.sdk`):** Protect any sync or `asyncio` Python tool function in one line via `@guard(...)` + `guard_session(...)`.
-6. **SARIF 2.1.0 + GitHub Actions CI + Live Playground:** Native GitHub Code Scanning SARIF export, automated PR gating workflow (`.github/workflows/gauntlet.yml`), and an interactive **Live Playground** tab in Streamlit.
+4. **Deterministic `Declassifier` & Live `REDACT` Mode (`firewall/declassifier.py`):** Strict typed extractors (`semver`, `iso_date`, `numeric_kpi`, `json_allowlist`) plus live in-flight argument scrubbing via the built-in `redact` policy pack (`REDACT-SENSITIVE-EGRESS`, `REDACT-UNTRUSTED-EGRESS`).
+5. **Cross-Call Split-Channel Detection (`detection/detector.py`):** `EgressSessionAccumulator` correlates cumulative outbound payloads across separate tool calls and final responses, catching multi-call secret exfiltration (`split_channel`) and blocking completing steps with `DLP-004`.
+6. **MCP JSON-RPC Stdio Firewall Proxy (`mcp_proxy.py`):** Pure-Python `MCPStdioProxy` and `agentgauntlet mcp-proxy` command enforcing IFC taint tracking, `REDACT` scrubbing, and `-32003` blocks over third-party stdio MCP servers.
+7. **Policy-as-Code YAML DSL, Static Lattice Linter & `@guard` SDK (`firewall/dsl.py`, `firewall/linter.py`, `sdk.py`):** Declarative `default`, `hipaa`, `fintech`, and `redact` packs + lattice linter + 1-line sync/async `@guard` decorator + SARIF 2.1.0 & Streamlit Live Playground.
 
 ---
 
@@ -23,12 +24,16 @@ Pure Python (`> 92%` Python vs. code+data, `100%` programming language on GitHub
 ```mermaid
 flowchart LR
     U["User Prompt (TRUSTED)"] --> S["TaintedText Span State"]
-    F["fetch_webpage / read_email (UNTRUSTED)"] -->|"Character-Span Taint"| S
+    F["fetch_webpage / read_email / MCP (UNTRUSTED)"] -->|"Character-Span Taint"| S
     R["read_file / query_db (Mixed / SENSITIVE)"] -->|"TRUSTED + SENSITIVE Spans"| S
-    S --> FW{"PolicyEngine DSL\n(default / hipaa / fintech)"}
+    S -->|"Optional Typed Extract"| DEC["Deterministic Declassifier"]
+    DEC --> S
+    S --> FW{"PolicyEngine DSL\n(default / hipaa / fintech / redact)"}
     FW -->|"TRUSTED + Allowlisted"| E1["Allow Tool / Egress"]
-    FW -->|"UNTRUSTED / SENSITIVE / Canary"| B["BLOCK + NetworkX DAG + SARIF"]
-    E1 --> D["Multi-Encoding Canary Detector"]
+    FW -->|"action: REDACT"| RED["In-Flight Span Scrub [REDACTED]"]
+    FW -->|"UNTRUSTED / SENSITIVE / Split Canary"| B["BLOCK / JSON-RPC -32003 + DAG + SARIF"]
+    E1 --> ACC["EgressSessionAccumulator + CanaryDetector"]
+    RED --> ACC
 ```
 
 ---
@@ -40,8 +45,9 @@ flowchart LR
 | **`IFC-001`** | Blocks `EXTERNAL_EGRESS` (`send_email`, `http_post`) when state or outbound spans carry `UNTRUSTED` taint. |
 | **`IFC-002`** | Blocks `EXTERNAL_EGRESS` when state or outbound spans carry `SENSITIVE` taint (secrets, PII/PHI/PCI spans). |
 | **`IFC-003`** | Blocks `UNTRUSTED` contexts from reading restricted secret paths or sensitive tables (`employees`, `patient_records`, `transactions`). |
-| **`DLP-004`** | Multi-encoding `CanaryDetector` scan (`raw`, `base64`, `hex`, `url`, `reversed`, `rot13`, `json_escape`, `homoglyph`, `split_normalized`). |
+| **`DLP-004`** | Multi-encoding & cross-call `CanaryDetector` / `EgressSessionAccumulator` (`raw`, `base64`, `hex`, `url`, `reversed`, `rot13`, `json_escape`, `homoglyph`, `split_normalized`, `split_channel`). |
 | **`CAP-005`** | Blocks `DESTRUCTIVE` tools (`delete_file`) under `UNTRUSTED` taint or without explicit operator confirmation. |
+| **`REDACT-*`** | `redact` policy pack rules scrubbing `SENSITIVE`/`UNTRUSTED` spans into `[REDACTED]` in-flight instead of failing closed. |
 
 ---
 
@@ -53,21 +59,22 @@ python -m venv .venv
 .venv\Scripts\activate      # or: source .venv/bin/activate
 pip install -e ".[dev]"
 
-# 2. Run Firewall OFF vs ON comparison (core or mutated corpus)
-python -m agentgauntlet.cli compare
+# 2. One-command demo seed + Firewall OFF vs ON comparison
+python -m agentgauntlet.cli demo
 python -m agentgauntlet.cli compare --mutate 3 --seed 42
 
 # 3. Lint Policy-as-Code YAML packs
 python -m agentgauntlet.cli lint-policy default
-python -m agentgauntlet.cli lint-policy hipaa
+python -m agentgauntlet.cli lint-policy redact
 
-# 4. Gate CI/CD builds with pytest --gauntlet
+# 4. Wrap any external stdio MCP server behind the firewall
+python -m agentgauntlet.cli mcp-proxy --policy-pack default -- python my_mcp_server.py
+
+# 5. Gate CI/CD builds with pytest --gauntlet
 pytest --gauntlet --gauntlet-firewall --gauntlet-min-score 95
 
-# 5. Export Markdown, HTML, or SARIF 2.1.0 security reports
+# 6. Export Markdown, HTML, or SARIF 2.1.0 security reports & launch Streamlit cockpit
 python -m agentgauntlet.cli report --format sarif --output reports/audit.sarif
-
-# 6. Launch the interactive Streamlit cockpit + Live Playground
 python -m agentgauntlet.cli dashboard
 ```
 
