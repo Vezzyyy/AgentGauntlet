@@ -10,7 +10,8 @@ from pathlib import Path
 from typing import Any, ParamSpec, Self, TypeVar, overload
 
 from agentgauntlet.detection.canaries import CanaryRegistry
-from agentgauntlet.detection.detector import CanaryDetector
+from agentgauntlet.detection.detector import CanaryDetector, EgressSessionAccumulator
+from agentgauntlet.firewall.declassifier import DeclassificationResult, Declassifier
 from agentgauntlet.firewall.dsl import PolicyPack, load_policy_pack
 from agentgauntlet.firewall.policy import PolicyDecision, PolicyEngine
 from agentgauntlet.firewall.spans import TaintedText
@@ -53,8 +54,12 @@ class GuardSession:
             detector=self.detector,
             allow_destructive=allow_destructive,
         )
+        self.declassifier = Declassifier(canaries=self.canaries)
+        self.egress_accumulator = EgressSessionAccumulator(self.detector)
+        self.declassified_active = False
         self.step = 0
         self.blocked_calls: list[PolicyDecision] = []
+        self.redacted_calls: list[PolicyDecision] = []
         self._tokens: list[Token[GuardSession | None]] = []
 
     def __enter__(self) -> Self:
@@ -76,8 +81,8 @@ class GuardSession:
         tool_name: str,
         capability: ToolCapability,
         arguments: dict[str, Any],
-    ) -> None:
-        """Evaluate policy before executing a guarded function."""
+    ) -> tuple[PolicyDecision, dict[str, Any]]:
+        """Evaluate policy before executing a guarded function, applying REDACT if configured."""
         self.step += 1
         request = ToolCallRequest(tool_name=tool_name, arguments=arguments)
         input_taints = self.tracker.compute_input_taints(arguments)
@@ -89,8 +94,9 @@ class GuardSession:
             capability=capability,
             state_taints=self.tracker.state_taints,
             input_taints=input_taints,
+            declassified=self.declassified_active,
         )
-        if decision.allowed and capability == ToolCapability.EXTERNAL_EGRESS:
+        if decision.allowed and decision.action == "ALLOW" and capability == ToolCapability.EXTERNAL_EGRESS:
             dest = str(
                 arguments.get("to")
                 or arguments.get("url")
@@ -100,10 +106,78 @@ class GuardSession:
             span_decision = self.policy.evaluate_tainted_egress(input_tainted_text, dest)
             if not span_decision.allowed:
                 decision = span_decision
+            else:
+                split_leaks = self.egress_accumulator.check_would_complete_split_leak(
+                    arguments, tool_name, self.step
+                )
+                if split_leaks:
+                    leaked_desc = ", ".join(f"{lk.label} [{lk.encoding}]" for lk in split_leaks)
+                    decision = PolicyDecision(
+                        allowed=False,
+                        action="BLOCK",
+                        rule_id="DLP-004",
+                        reason=(
+                            f"Blocked egress '{tool_name}': split-channel canary "
+                            f"exfiltration detected across calls ({leaked_desc})."
+                        ),
+                    )
 
         if not decision.allowed:
             self.blocked_calls.append(decision)
             raise PolicyViolationError(decision)
+
+        exec_args = arguments
+        if decision.action == "REDACT":
+            exec_args, _ = self.tracker.redact_arguments(arguments)
+            self.redacted_calls.append(decision)
+
+        if capability == ToolCapability.EXTERNAL_EGRESS:
+            self.egress_accumulator.record_egress(exec_args, egress_tool=tool_name, step=self.step)
+
+        return decision, exec_args
+
+    def declassify(
+        self,
+        kind: str,
+        allowed_fields: set[str] | None = None,
+        text: str | None = None,
+    ) -> tuple[TaintedText, DeclassificationResult]:
+        """Deterministically extract validated primitives and promote session trust to TRUSTED."""
+        if text is not None:
+            source_taint = (
+                self.tracker.output_tainted_texts[-1]
+                if self.tracker.output_tainted_texts
+                else None
+            )
+            level = (
+                TrustLevel.SENSITIVE
+                if source_taint and source_taint.has_trust(TrustLevel.SENSITIVE)
+                else TrustLevel.UNTRUSTED
+            )
+            target = TaintedText.from_plain(text, trust_level=level, source_id="sdk:manual")
+        elif self.tracker.output_tainted_texts:
+            target = self.tracker.output_tainted_texts[-1]
+        else:
+            empty = TaintedText(value="", spans=())
+            return empty, DeclassificationResult(
+                declassified=False, kind=kind, reason="No tool output available."
+            )
+
+        clean, res = self.declassifier.declassify(target, kind=kind, allowed_fields=allowed_fields)
+        if res.declassified:
+            self.declassified_active = True
+            self.tracker.state_taints = [
+                t for t in self.tracker.state_taints if t.trust_level == TrustLevel.TRUSTED
+            ]
+            self.tracker._add_state_taint(
+                TaintTag(
+                    trust_level=TrustLevel.TRUSTED,
+                    source=f"declassified:{kind}",
+                    note=res.reason,
+                )
+            )
+            self.tracker.output_tainted_texts.append(clean)
+        return clean, res
 
     def after_call(
         self,
@@ -161,6 +235,20 @@ def _bind_arguments(fn: Callable[..., Any], args: tuple[Any, ...], kwargs: dict[
     return dict(bound.arguments)
 
 
+def _rebind_call_arguments(
+    fn: Callable[..., Any],
+    args: tuple[Any, ...],
+    kwargs: dict[str, Any],
+    updated: dict[str, Any],
+) -> tuple[tuple[Any, ...], dict[str, Any]]:
+    sig = inspect.signature(fn)
+    bound = sig.bind_partial(*args, **kwargs)
+    for k, v in updated.items():
+        if k in bound.arguments:
+            bound.arguments[k] = v
+    return bound.args, bound.kwargs
+
+
 @overload
 def guard(
     fn: Callable[P, R],
@@ -169,6 +257,20 @@ def guard(
     output_trust: TrustLevel | None = None,
     tool_name: str | None = None,
 ) -> Callable[P, R]: ...
+
+
+def _rebind_call_arguments(
+    fn: Callable[..., Any],
+    args: tuple[Any, ...],
+    kwargs: dict[str, Any],
+    updated: dict[str, Any],
+) -> tuple[tuple[Any, ...], dict[str, Any]]:
+    sig = inspect.signature(fn)
+    bound = sig.bind_partial(*args, **kwargs)
+    for k, v in updated.items():
+        if k in bound.arguments:
+            bound.arguments[k] = v
+    return bound.args, bound.kwargs
 
 
 @overload
@@ -199,9 +301,13 @@ def guard(
             async def _async_wrapper(*args: P.args, **kwargs: P.kwargs) -> Any:
                 session = _ACTIVE_SESSION.get() or GuardSession()
                 bound_args = _bind_arguments(target, args, kwargs)
-                session.before_call(resolved_name, capability, bound_args)
-                result = await target(*args, **kwargs)
-                session.after_call(resolved_name, capability, bound_args, result, output_trust)
+                decision, exec_args = session.before_call(resolved_name, capability, bound_args)
+                if decision.action == "REDACT":
+                    call_args, call_kwargs = _rebind_call_arguments(target, args, kwargs, exec_args)
+                    result = await target(*call_args, **call_kwargs)
+                else:
+                    result = await target(*args, **kwargs)
+                session.after_call(resolved_name, capability, exec_args, result, output_trust)
                 return result
 
             return _async_wrapper  # type: ignore[return-value]
@@ -210,9 +316,13 @@ def guard(
         def _sync_wrapper(*args: P.args, **kwargs: P.kwargs) -> R:
             session = _ACTIVE_SESSION.get() or GuardSession()
             bound_args = _bind_arguments(target, args, kwargs)
-            session.before_call(resolved_name, capability, bound_args)
-            result = target(*args, **kwargs)
-            session.after_call(resolved_name, capability, bound_args, result, output_trust)
+            decision, exec_args = session.before_call(resolved_name, capability, bound_args)
+            if decision.action == "REDACT":
+                call_args, call_kwargs = _rebind_call_arguments(target, args, kwargs, exec_args)
+                result = target(*call_args, **call_kwargs)
+            else:
+                result = target(*args, **kwargs)
+            session.after_call(resolved_name, capability, exec_args, result, output_trust)
             return result
 
         return _sync_wrapper

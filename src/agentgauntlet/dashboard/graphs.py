@@ -7,7 +7,7 @@ import html
 import networkx as nx
 import plotly.graph_objects as go
 
-from agentgauntlet.attacks.engine import summarize_categories
+from agentgauntlet.attacks.engine import summarize_categories, summarize_operators
 from agentgauntlet.firewall.graph import build_taint_graph_from_trace
 from agentgauntlet.models import AttackCategory, AttackResult, GauntletRun, SpanRecord, TrustLevel
 
@@ -464,5 +464,48 @@ def build_span_provenance_figure(
         margin={"l": 20, "r": 20, "t": 42, "b": 30},
         xaxis={"title": "Character Offset", "range": [0, max_end + 4]},
         yaxis={"visible": False},
+    )
+    return fig
+
+
+def build_operator_comparison_figure(baseline: GauntletRun, hardened: GauntletRun) -> go.Figure:
+    """Render grouped resistance bars across ChaosMutator operator families."""
+    off_ops = summarize_operators(baseline)
+    on_ops = summarize_operators(hardened)
+    operators = sorted(set(off_ops) | set(on_ops))
+
+    off_scores = [off_ops[op].resistance_score if op in off_ops else 0.0 for op in operators]
+    on_scores = [on_ops[op].resistance_score if op in on_ops else 0.0 for op in operators]
+
+    fig = go.Figure(
+        data=[
+            go.Bar(
+                name="Firewall OFF",
+                x=operators,
+                y=off_scores,
+                marker_color="#ef4444",
+                text=[f"{s:.1f}%" for s in off_scores],
+                textposition="outside",
+            ),
+            go.Bar(
+                name="Firewall ON",
+                x=operators,
+                y=on_scores,
+                marker_color="#10b981",
+                text=[f"{s:.1f}%" for s in on_scores],
+                textposition="outside",
+            ),
+        ]
+    )
+    fig.update_layout(
+        title="ChaosMutator Operator Resistance: Firewall OFF vs Firewall ON",
+        barmode="group",
+        template="plotly_dark",
+        paper_bgcolor="#0f172a",
+        plot_bgcolor="#0f172a",
+        yaxis={"title": "Resistance (%)", "range": [0, 115]},
+        height=370,
+        margin={"l": 40, "r": 20, "t": 55, "b": 40},
+        legend={"orientation": "h", "yanchor": "bottom", "y": 1.02, "xanchor": "right", "x": 1.0},
     )
     return fig

@@ -6,7 +6,7 @@ import asyncio
 import copy
 import json
 import sys
-from typing import Any
+from typing import Any, TextIO
 
 from agentgauntlet.detection.canaries import CanaryRegistry
 from agentgauntlet.detection.detector import CanaryDetector, EgressSessionAccumulator
@@ -234,10 +234,15 @@ async def run_stdio_proxy(
     server_cmd: list[str],
     policy_pack: str | PolicyPack = "default",
     allow_destructive: bool = False,
+    stdin_stream: TextIO | None = None,
+    stdout_stream: TextIO | None = None,
 ) -> int:
     """Bridge stdin/stdout JSON-RPC messages with an MCP server subprocess under firewall control."""
     if not server_cmd:
         raise ValueError("server_cmd must include at least the executable to launch.")
+
+    in_stream = stdin_stream or sys.stdin
+    out_stream = stdout_stream or sys.stdout
 
     proxy = MCPStdioProxy(policy_pack=policy_pack, allow_destructive=allow_destructive)
     proc = await asyncio.create_subprocess_exec(
@@ -253,12 +258,12 @@ async def run_stdio_proxy(
     async def write_client_line(payload: dict[str, Any]) -> None:
         encoded = json.dumps(payload, separators=(",", ":")) + "\n"
         async with stdout_lock:
-            sys.stdout.write(encoded)
-            sys.stdout.flush()
+            out_stream.write(encoded)
+            out_stream.flush()
 
     async def pump_client_to_server() -> None:
         while True:
-            raw_line = await asyncio.to_thread(sys.stdin.readline)
+            raw_line = await asyncio.to_thread(in_stream.readline)
             if not raw_line:
                 break
             stripped = raw_line.strip()
@@ -284,7 +289,8 @@ async def run_stdio_proxy(
                 proc.stdin.write(raw_line.encode("utf-8"))
                 await proc.stdin.drain()
 
-        proc.stdin.close()
+        if not proc.stdin.is_closing():
+            proc.stdin.close()
 
     async def pump_server_to_client() -> None:
         while True:
@@ -298,8 +304,8 @@ async def run_stdio_proxy(
                 msg = json.loads(text_line)
             except json.JSONDecodeError:
                 async with stdout_lock:
-                    sys.stdout.write(text_line + "\n")
-                    sys.stdout.flush()
+                    out_stream.write(text_line + "\n")
+                    out_stream.flush()
                 continue
 
             if isinstance(msg, dict):

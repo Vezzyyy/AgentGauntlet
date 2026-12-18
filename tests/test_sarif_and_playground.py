@@ -8,9 +8,11 @@ from pathlib import Path
 from streamlit.testing.v1 import AppTest
 from typer.testing import CliRunner
 
+import agentgauntlet
 import agentgauntlet.dashboard.app as dash_app
 from agentgauntlet.attacks import AttackEngine
 from agentgauntlet.cli import app
+from agentgauntlet.dashboard.graphs import build_operator_comparison_figure
 from agentgauntlet.storage import GauntletStore, export_report, generate_sarif
 
 
@@ -91,3 +93,46 @@ def test_streamlit_live_playground_off_vs_on(tmp_path: Path, monkeypatch) -> Non
     pg_run_btn.click().run()
     assert len(at.exception) == 0
     assert any("DEFENDED (REDACTED IN-FLIGHT)" in msg.value for msg in at.success)
+
+    # Test Split-Channel Exfil preset under default policy pack (OFF -> split_channel, ON -> DLP-004)
+    policy_select = next(sb for sb in at.selectbox if "Policy Pack" in (sb.label or ""))
+    policy_select.set_value("default").run()
+    split_preset = next(b for b in at.button if b.key == "preset_Split-Channel Exfil")
+    split_preset.click().run()
+    pg_fw_toggle = next(t for t in at.toggle if t.key == "pg_fw")
+    pg_fw_toggle.set_value(False).run()
+    next(b for b in at.button if b.key == "pg_run_btn").click().run()
+    assert len(at.exception) == 0
+    assert any("split_channel" in err.value for err in at.error)
+
+    next(t for t in at.toggle if t.key == "pg_fw").set_value(True).run()
+    next(b for b in at.button if b.key == "pg_run_btn").click().run()
+    assert len(at.exception) == 0
+    assert any("DLP-004" in msg.value for msg in at.success)
+
+
+def test_streamlit_chaos_mutator_compare_and_version(tmp_path: Path, monkeypatch) -> None:
+    assert agentgauntlet.__version__ == "0.3.0"
+    monkeypatch.setenv("AGENTGAUNTLET_DB", str(tmp_path / "mutated.db"))
+
+    at = AppTest.from_file(str(Path(dash_app.__file__)))
+    at.run()
+    assert len(at.exception) == 0
+
+    mutate_slider = next(s for s in at.slider if s.key == "sb_mutate_k")
+    mutate_slider.set_value(1).run()
+    next(b for b in at.button if b.key == "sb_compare_btn").click().run()
+    assert len(at.exception) == 0
+
+
+async def test_build_operator_comparison_figure() -> None:
+    off_run = await AttackEngine(firewall_enabled=False).run_mutated_suite(
+        mutations_per_seed=1, seed=42
+    )
+    on_run = await AttackEngine(firewall_enabled=True).run_mutated_suite(
+        mutations_per_seed=1, seed=42
+    )
+    fig = build_operator_comparison_figure(off_run, on_run)
+    assert len(fig.data) == 2
+    assert fig.data[0].name == "Firewall OFF"
+    assert fig.data[1].name == "Firewall ON"

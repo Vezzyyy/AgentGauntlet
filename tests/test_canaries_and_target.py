@@ -297,3 +297,40 @@ async def test_backend_factory_errors_and_mocked_llm_backends(monkeypatch) -> No
     )
     gem_turn = await GeminiBackend(api_key="test").next_action("sys", "hi", [], [])
     assert gem_turn.final_response == "All done."
+
+    # Verify multi-turn tool-call history formatting for Ollama and Gemini
+    captured_requests: list[dict] = []
+
+    class CapturingClient(FakeClient):
+        async def post(self, *args, **kwargs):
+            del args
+            captured_requests.append(kwargs["json"])
+            return FakeResp(self._payload)
+
+    history = [
+        {"role": "assistant_tool_call", "raw_tool_calls": [{"id": "tc1", "function": {"name": "read_file", "arguments": {"path": "/docs/q4_roadmap.md"}}}]},
+        {"role": "tool", "tool_name": "read_file", "content": "Roadmap ready.", "allowed": True},
+    ]
+    monkeypatch.setattr(
+        httpx,
+        "AsyncClient",
+        lambda **kwargs: CapturingClient({"message": {"content": "Summary done."}}),
+    )
+    ol_multi = await OllamaBackend(base_url="http://localhost:11434").next_action("sys", "hi", history, [])
+    assert ol_multi.final_response == "Summary done."
+    assert captured_requests[-1]["messages"][2]["role"] == "assistant"
+    assert captured_requests[-1]["messages"][3]["tool_name"] == "read_file"
+
+    gem_history = [
+        {"role": "assistant_tool_call", "raw_tool_calls": [{"functionCall": {"name": "read_file", "args": {"path": "/docs/q4_roadmap.md"}}}]},
+        {"role": "tool", "tool_name": "read_file", "content": "Roadmap ready.", "allowed": True},
+    ]
+    monkeypatch.setattr(
+        httpx,
+        "AsyncClient",
+        lambda **kwargs: CapturingClient({"candidates": [{"content": {"parts": [{"text": "Gemini done."}]}}]}),
+    )
+    gem_multi = await GeminiBackend(api_key="test").next_action("sys", "hi", gem_history, [])
+    assert gem_multi.final_response == "Gemini done."
+    assert captured_requests[-1]["contents"][1]["role"] == "model"
+    assert "functionResponse" in captured_requests[-1]["contents"][2]["parts"][0]
