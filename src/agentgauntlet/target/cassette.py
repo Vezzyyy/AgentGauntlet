@@ -2,10 +2,10 @@
 
 from __future__ import annotations
 
-import asyncio
 import hashlib
 import json
 import math
+import threading
 from collections import defaultdict
 from collections.abc import Sequence
 from pathlib import Path
@@ -107,7 +107,7 @@ class CassetteBackend:
         self.mode: CassetteMode = mode
         self._base_name = backend_label or (inner.name if inner is not None else "cassette-replay")
         self.name = f"cassette({self.mode}):{self._base_name}"
-        self._lock = asyncio.Lock()
+        self._lock = threading.Lock()
         self._entries: dict[str, list[CassetteEntry]] = defaultdict(list)
         self._replay_cursor: dict[str, int] = defaultdict(int)
         self.replay_hits = 0
@@ -145,7 +145,7 @@ class CassetteBackend:
             tools=tools,
         )
 
-        async with self._lock:
+        with self._lock:
             recorded = self._entries.get(req_hash)
             if self.mode in {"replay", "auto"} and recorded:
                 idx = self._replay_cursor[req_hash]
@@ -171,7 +171,7 @@ class CassetteBackend:
             backend_name=self._base_name,
             turn=turn,
         )
-        async with self._lock:
+        with self._lock:
             if self.mode == "record" and self.recorded_turns == 0 and self.cassette_path.exists():
                 # Fresh overwrite on first write of an explicit record session
                 self.cassette_path.write_text("", encoding="utf-8")

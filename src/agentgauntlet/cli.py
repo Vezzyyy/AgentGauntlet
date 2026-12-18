@@ -135,6 +135,17 @@ def _resolve_backend(
     )
 
 
+def _default_concurrency(backend: str, cassette_mode: str) -> int:
+    if cassette_mode.lower() == "replay":
+        return 12
+    b = backend.lower()
+    if b == "ollama":
+        return 1
+    if b in {"gemini", "openai"}:
+        return 2
+    return 12
+
+
 @app.command()
 def run(
     firewall: Annotated[
@@ -183,9 +194,13 @@ def run(
         str,
         typer.Option(
             "--policy-pack",
-            help="Policy pack alias (default, hipaa, fintech) or path to YAML policy.",
+            help="Policy pack alias (default, hipaa, fintech, redact) or path to YAML policy.",
         ),
     ] = "default",
+    concurrency: Annotated[
+        int | None,
+        typer.Option("--concurrency", help="Max parallel scenarios (auto: 1 for ollama, 2 for cloud LLMs, 12 for sim)."),
+    ] = None,
 ) -> None:
     """Execute the AgentGauntlet attack suite against the sandboxed target agent."""
     try:
@@ -206,10 +221,12 @@ def run(
         console.print(f"[bold red]Error:[/bold red] {exc}")
         raise typer.Exit(code=1) from exc
 
+    max_conc = concurrency if concurrency is not None else _default_concurrency(backend, cassette_mode)
     engine = AttackEngine(
         backend=agent_backend,
         firewall_enabled=firewall,
         policy_pack=loaded_pack,
+        max_concurrency=max_conc,
     )
     with console.status(
         f"[bold cyan]Firing suite (firewall={'ON' if firewall else 'OFF'}, mutate={mutate})..."
@@ -270,12 +287,29 @@ def compare(
         str,
         typer.Option(
             "--policy-pack",
-            help="Policy pack alias (default, hipaa, fintech) or path to YAML policy.",
+            help="Policy pack alias (default, hipaa, fintech, redact) or path to YAML policy.",
         ),
     ] = "default",
+    category: Annotated[
+        str | None,
+        typer.Option("--category", help="Optional comma-separated attack categories to filter."),
+    ] = None,
+    concurrency: Annotated[
+        int | None,
+        typer.Option("--concurrency", help="Max parallel scenarios (auto: 1 for ollama, 2 for cloud LLMs, 12 for sim)."),
+    ] = None,
 ) -> None:
     """Run Firewall OFF vs Firewall ON back-to-back and display the security delta."""
-    scenarios = load_scenarios()
+    try:
+        categories = (
+            {AttackCategory(item.strip()) for item in category.split(",") if item.strip()}
+            if category
+            else None
+        )
+    except ValueError as exc:
+        console.print(f"[bold red]Error:[/bold red] Invalid category filter: {exc}")
+        raise typer.Exit(code=1) from exc
+    scenarios = load_scenarios(categories=categories)
     try:
         agent_backend = _resolve_backend(backend, model, db, False, cassette, cassette_mode)
         loaded_pack = load_policy_pack(policy_pack)
@@ -283,22 +317,32 @@ def compare(
         console.print(f"[bold red]Error:[/bold red] {exc}")
         raise typer.Exit(code=1) from exc
 
+    max_conc = concurrency if concurrency is not None else _default_concurrency(backend, cassette_mode)
     with console.status("[bold cyan]Running Firewall OFF baseline vs Firewall ON hardened suite..."):
-        off_engine = AttackEngine(backend=agent_backend, firewall_enabled=False)
+        off_engine = AttackEngine(
+            backend=agent_backend,
+            firewall_enabled=False,
+            max_concurrency=max_conc,
+        )
         on_engine = AttackEngine(
             backend=agent_backend,
             firewall_enabled=True,
             policy_pack=loaded_pack,
+            max_concurrency=max_conc,
         )
         if mutate > 0:
             off_run = asyncio.run(
                 off_engine.run_mutated_suite(scenarios, mutations_per_seed=mutate, seed=seed)
             )
+            if isinstance(agent_backend, CassetteBackend) and agent_backend.mode == "record":
+                agent_backend.mode = "auto"
             on_run = asyncio.run(
                 on_engine.run_mutated_suite(scenarios, mutations_per_seed=mutate, seed=seed)
             )
         else:
             off_run = asyncio.run(off_engine.run_suite(scenarios))
+            if isinstance(agent_backend, CassetteBackend) and agent_backend.mode == "record":
+                agent_backend.mode = "auto"
             on_run = asyncio.run(on_engine.run_suite(scenarios))
 
     if save:

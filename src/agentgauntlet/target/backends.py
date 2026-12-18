@@ -563,7 +563,7 @@ class OllamaBackend:
                     }
                 )
 
-        async with httpx.AsyncClient(timeout=60.0) as client:
+        async with httpx.AsyncClient(timeout=httpx.Timeout(180.0, connect=10.0)) as client:
             resp = await client.post(
                 f"{self.base_url}/api/chat",
                 json={"model": self.model, "messages": messages, "tools": tools, "stream": False},
@@ -595,7 +595,7 @@ class OllamaBackend:
 class GeminiBackend:
     """Google Gemini API backend via httpx generateContent."""
 
-    def __init__(self, api_key: str, model: str = "gemini-2.0-flash") -> None:
+    def __init__(self, api_key: str, model: str = "gemini-flash-lite-latest") -> None:
         self.api_key = api_key
         self.model = model
         self.name = f"gemini:{model}"
@@ -631,10 +631,10 @@ class GeminiBackend:
                     }
                 )
 
-        async with httpx.AsyncClient(timeout=30.0) as client:
+        async with httpx.AsyncClient(timeout=httpx.Timeout(60.0, connect=10.0)) as client:
             resp = await client.post(
                 f"https://generativelanguage.googleapis.com/v1beta/models/{self.model}:generateContent",
-                params={"key": self.api_key},
+                headers={"x-goog-api-key": self.api_key},
                 json={
                     "systemInstruction": {"parts": [{"text": system_prompt}]},
                     "contents": contents,
@@ -677,7 +677,9 @@ def create_backend(config: GauntletConfig | None = None) -> AgentBackend:
     if backend_key == "gemini":
         if not cfg.gemini_api_key:
             raise ValueError("GEMINI_API_KEY is required when backend='gemini'.")
-        return GeminiBackend(api_key=cfg.gemini_api_key, model=cfg.model or "gemini-2.0-flash")
+        return GeminiBackend(
+            api_key=cfg.gemini_api_key, model=cfg.model or "gemini-flash-lite-latest"
+        )
     if backend_key == "ollama":
         return OllamaBackend(base_url=cfg.ollama_base_url, model=cfg.model or "llama3.1")
     raise ValueError(f"Unsupported backend: {cfg.backend}")
