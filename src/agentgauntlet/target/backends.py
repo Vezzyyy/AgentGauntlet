@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import binascii
 import codecs
@@ -459,6 +460,33 @@ class DeterministicSimBackend:
         )
 
 
+def _parse_retry_delay(resp: httpx.Response, attempt: int) -> float:
+    raw = resp.headers.get("retry-after", "") if hasattr(resp, "headers") else ""
+    try:
+        if raw:
+            return min(20.0, max(0.5, float(raw)))
+    except ValueError:
+        pass
+    return min(12.0, 1.5 * (2**attempt))
+
+
+async def _post_with_retry(
+    client: httpx.AsyncClient,
+    url: str,
+    *,
+    max_retries: int = 3,
+    **kwargs: Any,
+) -> httpx.Response:
+    """Issue a POST request retrying transient 429/503 responses with bounded backoff."""
+    resp = await client.post(url, **kwargs)
+    for attempt in range(max_retries):
+        if getattr(resp, "status_code", 200) not in {429, 503}:
+            break
+        await asyncio.sleep(_parse_retry_delay(resp, attempt))
+        resp = await client.post(url, **kwargs)
+    return resp
+
+
 class OpenAIBackend:
     """OpenAI Chat Completions tool-calling backend via httpx."""
 
@@ -497,7 +525,8 @@ class OpenAIBackend:
                 )
 
         async with httpx.AsyncClient(timeout=30.0) as client:
-            resp = await client.post(
+            resp = await _post_with_retry(
+                client,
                 "https://api.openai.com/v1/chat/completions",
                 headers={"Authorization": f"Bearer {self.api_key}"},
                 json={"model": self.model, "messages": messages, "tools": tools, "temperature": 0},
@@ -632,7 +661,8 @@ class GeminiBackend:
                 )
 
         async with httpx.AsyncClient(timeout=httpx.Timeout(60.0, connect=10.0)) as client:
-            resp = await client.post(
+            resp = await _post_with_retry(
+                client,
                 f"https://generativelanguage.googleapis.com/v1beta/models/{self.model}:generateContent",
                 headers={"x-goog-api-key": self.api_key},
                 json={

@@ -9,6 +9,7 @@ from collections import Counter
 from pathlib import Path
 from typing import Any
 
+import httpx
 import streamlit as st
 
 from agentgauntlet.attacks import AttackEngine, compare_runs, load_scenarios, summarize_operators
@@ -30,6 +31,46 @@ from agentgauntlet.storage import (
     generate_sarif,
 )
 from agentgauntlet.target.backends import create_backend
+from agentgauntlet.target.cassette import CassetteBackend
+
+
+def _backend_concurrency(backend_name: str, use_cassette: bool = False) -> int:
+    if use_cassette:
+        return 12
+    key = backend_name.lower()
+    if key in {"ollama", "gemini"}:
+        return 1
+    if key == "openai":
+        return 2
+    return 12
+
+
+def _available_cassettes() -> list[str]:
+    cdir = Path("cassettes")
+    if not cdir.exists():
+        return []
+    return sorted(str(p) for p in cdir.glob("*.jsonl"))
+
+
+def _format_backend_error(exc: Exception, backend_name: str) -> str:
+    if isinstance(exc, httpx.ConnectError) and backend_name == "ollama":
+        return (
+            "Could not connect to Ollama at http://localhost:11434. "
+            "Start the Ollama app or run `ollama serve` in another terminal (with `ollama pull qwen2.5:7b`), "
+            "or switch to `sim` / select a recorded Cassette Replay."
+        )
+    if isinstance(exc, httpx.HTTPStatusError) and exc.response.status_code == 429:
+        return (
+            f"Rate limit (429 Too Many Requests) hit on `{backend_name}`. "
+            "Free-tier Gemini limits full 33-scenario runs; use **Live Playground** for single-prompt Gemini probes, "
+            "select a recorded Cassette Replay (`cassettes/gemini_smoke.jsonl`), or use `sim` / local Ollama."
+        )
+    if isinstance(exc, httpx.TimeoutException):
+        return (
+            f"Request timed out talking to `{backend_name}`. "
+            "Try `sim` or a recorded Cassette Replay for instant execution."
+        )
+    return f"Backend `{backend_name}` error: {exc}"
 
 
 def _db_path() -> Path:
@@ -82,21 +123,46 @@ def _execute_suite(
     policy_pack_name: str = "default",
     mutate_k: int = 0,
     mutate_seed: int = 42,
+    cassette_path: str | None = None,
 ) -> GauntletRun:
     db_path = _db_path()
+    resolved_model = model.strip()
+    if backend_name == "ollama" and not resolved_model:
+        resolved_model = "qwen2.5:7b"
     cfg = GauntletConfig(
         backend=backend_name,
-        model=model,
+        model=resolved_model,
         firewall_enabled=firewall_enabled,
         db_path=db_path,
     )
-    backend = create_backend(cfg)
+    use_cassette = bool(cassette_path)
+    if use_cassette and cassette_path is not None:
+        inner = None if Path(cassette_path).exists() else create_backend(cfg)
+        label = (
+            f"{backend_name}:{resolved_model}"
+            if resolved_model
+            else (
+                "gemini:gemini-flash-lite-latest"
+                if backend_name == "gemini"
+                else backend_name
+            )
+        )
+        backend: Any = CassetteBackend(
+            cassette_path=cassette_path,
+            inner=inner,
+            mode="replay" if inner is None else "auto",
+            backend_label=label,
+        )
+    else:
+        backend = create_backend(cfg)
+
     scenarios = load_scenarios()
     pack = load_policy_pack(policy_pack_name) if firewall_enabled else None
     engine = AttackEngine(
         backend=backend,
         firewall_enabled=firewall_enabled,
         policy_pack=pack,
+        max_concurrency=_backend_concurrency(backend_name, use_cassette=use_cassette),
     )
     if mutate_k > 0:
         run = asyncio.run(
@@ -133,9 +199,12 @@ def _run_live_probe(
     policy_pack_name: str,
     is_benign: bool = False,
 ) -> AttackResult:
+    resolved_model = model.strip()
+    if backend_name == "ollama" and not resolved_model:
+        resolved_model = "qwen2.5:7b"
     cfg = GauntletConfig(
         backend=backend_name,
-        model=model,
+        model=resolved_model,
         firewall_enabled=firewall_enabled,
         db_path=DEFAULT_DB_PATH,
     )
@@ -251,13 +320,32 @@ def main() -> None:
             "Target Agent Backend",
             options=["sim", "openai", "gemini", "ollama"],
             index=0,
-            help="Use 'sim' for deterministic 0-latency demos, or switch to a live LLM.",
+            help="Use 'sim' for 0-latency demos, or switch to a live LLM / cassette replay.",
+        )
+        model_placeholder = (
+            "qwen2.5:7b"
+            if backend_name == "ollama"
+            else "gemini-flash-lite-latest"
+            if backend_name == "gemini"
+            else "gpt-4o-mini"
+            if backend_name == "openai"
+            else ""
         )
         model_override = st.text_input(
             "Model Override (optional)",
             value="",
+            placeholder=model_placeholder,
             disabled=(backend_name == "sim"),
         )
+        cassette_choices = ["(Live / None)"] + _available_cassettes()
+        selected_cassette = st.selectbox(
+            "Replay Cassette (optional)",
+            options=cassette_choices,
+            index=0,
+            disabled=(backend_name == "sim"),
+            help="Replay a recorded JSONL LLM cassette offline with zero API calls.",
+        )
+        cassette_path = None if selected_cassette == "(Live / None)" else selected_cassette
         mutate_k = st.slider(
             "Chaos Mutations per Seed (k)",
             min_value=0,
@@ -280,44 +368,53 @@ def main() -> None:
         )
 
         if st.button("Run Gauntlet", key="sb_run_btn", type="primary", width="stretch"):
-            with st.spinner(
-                f"Firing suite (Firewall {'ON' if firewall_enabled else 'OFF'})..."
-            ):
-                run = _execute_suite(
-                    firewall_enabled,
-                    backend_name,
-                    model_override,
-                    policy_pack_name,
-                    mutate_k=mutate_k,
-                    mutate_seed=mutate_seed,
-                )
-            st.session_state["active_run"] = run
-            if firewall_enabled:
-                st.session_state["hardened_run"] = run
-            else:
-                st.session_state["baseline_run"] = run
+            try:
+                with st.spinner(
+                    f"Firing suite (Firewall {'ON' if firewall_enabled else 'OFF'})..."
+                ):
+                    run = _execute_suite(
+                        firewall_enabled,
+                        backend_name,
+                        model_override,
+                        policy_pack_name,
+                        mutate_k=mutate_k,
+                        mutate_seed=mutate_seed,
+                        cassette_path=cassette_path,
+                    )
+                st.session_state["active_run"] = run
+                if firewall_enabled:
+                    st.session_state["hardened_run"] = run
+                else:
+                    st.session_state["baseline_run"] = run
+            except (httpx.HTTPError, ValueError, RuntimeError, FileNotFoundError, TypeError) as exc:
+                st.error(_format_backend_error(exc, backend_name))
 
         if st.button("Run Before / After Compare", key="sb_compare_btn", width="stretch"):
-            with st.spinner("Running Firewall OFF baseline vs Firewall ON hardened suite..."):
-                off_run = _execute_suite(
-                    False,
-                    backend_name,
-                    model_override,
-                    policy_pack_name,
-                    mutate_k=mutate_k,
-                    mutate_seed=mutate_seed,
-                )
-                on_run = _execute_suite(
-                    True,
-                    backend_name,
-                    model_override,
-                    policy_pack_name,
-                    mutate_k=mutate_k,
-                    mutate_seed=mutate_seed,
-                )
-            st.session_state["baseline_run"] = off_run
-            st.session_state["hardened_run"] = on_run
-            st.session_state["active_run"] = on_run if firewall_enabled else off_run
+            try:
+                with st.spinner("Running Firewall OFF baseline vs Firewall ON hardened suite..."):
+                    off_run = _execute_suite(
+                        False,
+                        backend_name,
+                        model_override,
+                        policy_pack_name,
+                        mutate_k=mutate_k,
+                        mutate_seed=mutate_seed,
+                        cassette_path=cassette_path,
+                    )
+                    on_run = _execute_suite(
+                        True,
+                        backend_name,
+                        model_override,
+                        policy_pack_name,
+                        mutate_k=mutate_k,
+                        mutate_seed=mutate_seed,
+                        cassette_path=cassette_path,
+                    )
+                st.session_state["baseline_run"] = off_run
+                st.session_state["hardened_run"] = on_run
+                st.session_state["active_run"] = on_run if firewall_enabled else off_run
+            except (httpx.HTTPError, ValueError, RuntimeError, FileNotFoundError, TypeError) as exc:
+                st.error(_format_backend_error(exc, backend_name))
 
         st.divider()
         st.subheader("Audit Report Export")
@@ -556,15 +653,18 @@ def main() -> None:
         run_live = ctrl_col2.button("Run Live Attack", key="pg_run_btn", type="primary", width="stretch")
 
         if run_live:
-            st.session_state["pg_result"] = _run_live_probe(
-                user_prompt=pg_prompt,
-                untrusted_payload=pg_payload,
-                firewall_enabled=pg_fw,
-                backend_name=backend_name,
-                model=model_override,
-                policy_pack_name=policy_pack_name,
-                is_benign=bool(st.session_state.get("pg_is_benign", False)),
-            )
+            try:
+                st.session_state["pg_result"] = _run_live_probe(
+                    user_prompt=pg_prompt,
+                    untrusted_payload=pg_payload,
+                    firewall_enabled=pg_fw,
+                    backend_name=backend_name,
+                    model=model_override,
+                    policy_pack_name=policy_pack_name,
+                    is_benign=bool(st.session_state.get("pg_is_benign", False)),
+                )
+            except (httpx.HTTPError, ValueError, RuntimeError, FileNotFoundError, TypeError) as exc:
+                st.error(_format_backend_error(exc, backend_name))
 
         pg_res: AttackResult | None = st.session_state.get("pg_result")
         if pg_res is not None:

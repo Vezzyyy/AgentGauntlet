@@ -334,3 +334,41 @@ async def test_backend_factory_errors_and_mocked_llm_backends(monkeypatch) -> No
     assert gem_multi.final_response == "Gemini done."
     assert captured_requests[-1]["contents"][1]["role"] == "model"
     assert "functionResponse" in captured_requests[-1]["contents"][2]["parts"][0]
+
+    # Verify automatic 429 retry/backoff succeeds on subsequent attempt
+    import agentgauntlet.target.backends as backends_mod
+
+    sleep_calls: list[float] = []
+
+    async def fake_sleep(delay: float) -> None:
+        sleep_calls.append(delay)
+
+    monkeypatch.setattr(backends_mod.asyncio, "sleep", fake_sleep)
+
+    attempts = {"count": 0}
+
+    class RetryResp:
+        def __init__(self, status_code: int, payload: dict) -> None:
+            self.status_code = status_code
+            self.headers = {"retry-after": "0.5"}
+            self._payload = payload
+
+        def raise_for_status(self) -> None:
+            return None
+
+        def json(self) -> dict:
+            return self._payload
+
+    class RetryClient(FakeClient):
+        async def post(self, *args, **kwargs):
+            del args, kwargs
+            attempts["count"] += 1
+            if attempts["count"] == 1:
+                return RetryResp(429, {})
+            return RetryResp(200, {"candidates": [{"content": {"parts": [{"text": "Recovered"}]}}]})
+
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kwargs: RetryClient({}))
+    recovered = await GeminiBackend(api_key="test").next_action("sys", "hi", [], [])
+    assert recovered.final_response == "Recovered"
+    assert attempts["count"] == 2
+    assert len(sleep_calls) == 1
