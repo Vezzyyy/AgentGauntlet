@@ -68,6 +68,7 @@ def main() -> None:
         "OLLAMA_HOST": "127.0.0.1:11434",
         "OLLAMA_ORIGINS": "*",
         "OLLAMA_FLASH_ATTENTION": "1",
+        "OLLAMA_KEEP_ALIVE": "30m",
     }
     ollama_proc = subprocess.Popen(
         ["ollama", "serve"],
@@ -77,6 +78,8 @@ def main() -> None:
     )
     _wait_for_ollama()
     _run(["ollama", "pull", args.model])
+    print("[3/4] Warming model into GPU VRAM...")
+    _run(["ollama", "run", args.model, "ok"])
 
     print("[4/4] Opening Cloudflare Quick Tunnel -> http://127.0.0.1:11434 ...")
     tunnel_proc = subprocess.Popen(
