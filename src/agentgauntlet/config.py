@@ -14,6 +14,10 @@ class GauntletConfig(BaseModel):
     backend: str = Field(default_factory=lambda: os.getenv("AGENTGAUNTLET_BACKEND", "sim"))
     model: str = Field(default_factory=lambda: os.getenv("AGENTGAUNTLET_MODEL", ""))
     openai_api_key: str = Field(default_factory=lambda: os.getenv("OPENAI_API_KEY", ""))
+    openai_base_url: str = Field(
+        default_factory=lambda: os.getenv("OPENAI_BASE_URL", "https://api.openai.com/v1")
+    )
+    groq_api_key: str = Field(default_factory=lambda: os.getenv("GROQ_API_KEY", ""))
     gemini_api_key: str = Field(default_factory=lambda: os.getenv("GEMINI_API_KEY", ""))
     ollama_base_url: str = Field(
         default_factory=lambda: os.getenv("OLLAMA_BASE_URL", "http://localhost:11434")

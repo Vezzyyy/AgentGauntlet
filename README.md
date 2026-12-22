@@ -94,3 +94,16 @@ async with guard_session("hipaa"):
     notes = await fetch_url("https://untrusted.example/post")
     await send_alert("doctor@hospital.org", notes)  # Raises PolicyViolationError [IFC-001]
 ```
+
+---
+
+## Free Cloud Deployment (Streamlit Community Cloud + Groq / Colab T4)
+
+1. **Streamlit Community Cloud (`share.streamlit.io`, \$0):**
+   - Repo: `Vezzyyy/AgentGauntlet` | Branch: `main` | Entrypoint: `src/agentgauntlet/dashboard/app.py` | Python `3.12`.
+   - Uses `requirements.txt` (`.`) so `src/agentgauntlet` and YAML policy/scenario assets install cleanly.
+   - Works out-of-the-box 24/7 with the deterministic `sim` backend.
+2. **24/7 Free Open-Weight Cloud LLM (`groq` backend):**
+   - Set `GROQ_API_KEY` in Streamlit Secrets (or local env) and pick **`groq`** (`openai/gpt-oss-20b` or `qwen/qwen3.8-27b`). `OpenAIBackend` also honors custom `OPENAI_BASE_URL`.
+3. **Free Cloud GPU `ollama` (`qwen2.5:7b` on Google Colab T4):**
+   - Run `!python AgentGauntlet/scripts/colab_ollama_tunnel.py --model qwen2.5:7b` in a free Colab T4 notebook and paste the generated `https://*.trycloudflare.com` URL into the Streamlit sidebar **Ollama URL** field (or `OLLAMA_BASE_URL` secret).

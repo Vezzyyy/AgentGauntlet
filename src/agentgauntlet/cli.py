@@ -141,7 +141,7 @@ def _default_concurrency(backend: str, cassette_mode: str) -> int:
     b = backend.lower()
     if b == "ollama":
         return 1
-    if b in {"gemini", "openai"}:
+    if b in {"gemini", "openai", "groq"}:
         return 2
     return 12
 
@@ -153,7 +153,7 @@ def run(
         typer.Option("--firewall/--no-firewall", help="Enable the runtime taint-tracking firewall."),
     ] = False,
     backend: Annotated[
-        str, typer.Option("--backend", help="Backend: sim, openai, gemini, ollama.")
+        str, typer.Option("--backend", help="Backend: sim, openai, groq, gemini, ollama.")
     ] = "sim",
     model: Annotated[
         str, typer.Option("--model", help="Optional model override for LLM backends.")
@@ -256,7 +256,7 @@ def run(
 @app.command()
 def compare(
     backend: Annotated[
-        str, typer.Option("--backend", help="Backend: sim, openai, gemini, ollama.")
+        str, typer.Option("--backend", help="Backend: sim, openai, groq, gemini, ollama.")
     ] = "sim",
     model: Annotated[
         str, typer.Option("--model", help="Optional model override for LLM backends.")

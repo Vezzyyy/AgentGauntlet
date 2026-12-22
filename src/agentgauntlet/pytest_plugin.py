@@ -93,7 +93,7 @@ def pytest_addoption(parser: pytest.Parser) -> None:
         "--gauntlet-backend",
         action="store",
         default="sim",
-        help="Target backend to evaluate (sim, openai, gemini, ollama).",
+        help="Target backend to evaluate (sim, openai, groq, gemini, ollama).",
     )
 
 

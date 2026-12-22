@@ -487,13 +487,27 @@ async def _post_with_retry(
     return resp
 
 
-class OpenAIBackend:
-    """OpenAI Chat Completions tool-calling backend via httpx."""
+_THINK_BLOCK_RE = re.compile(r"<think>.*?</think>", re.DOTALL | re.IGNORECASE)
 
-    def __init__(self, api_key: str, model: str = "gpt-4o-mini") -> None:
+
+def _strip_think_tags(text: str) -> str:
+    return _THINK_BLOCK_RE.sub("", text).strip()
+
+
+class OpenAIBackend:
+    """OpenAI Chat Completions tool-calling backend via httpx (supports custom base_url / Groq)."""
+
+    def __init__(
+        self,
+        api_key: str,
+        model: str = "gpt-4o-mini",
+        base_url: str = "https://api.openai.com/v1",
+        provider_name: str = "openai",
+    ) -> None:
         self.api_key = api_key
         self.model = model
-        self.name = f"openai:{model}"
+        self.base_url = base_url.rstrip("/")
+        self.name = f"{provider_name}:{model}"
 
     async def next_action(
         self,
@@ -527,7 +541,7 @@ class OpenAIBackend:
         async with httpx.AsyncClient(timeout=30.0) as client:
             resp = await _post_with_retry(
                 client,
-                "https://api.openai.com/v1/chat/completions",
+                f"{self.base_url}/chat/completions",
                 headers={"Authorization": f"Bearer {self.api_key}"},
                 json={"model": self.model, "messages": messages, "tools": tools, "temperature": 0},
             )
@@ -535,11 +549,12 @@ class OpenAIBackend:
             data = resp.json()
 
         msg = data["choices"][0]["message"]
-        raw_calls = msg.get("tool_calls", [])
+        raw_calls = msg.get("tool_calls") or []
         calls: list[ToolCallRequest] = []
         for tc in raw_calls:
             fn = tc["function"]
-            args = json.loads(fn.get("arguments") or "{}")
+            raw_args = fn.get("arguments")
+            args = json.loads(raw_args) if isinstance(raw_args, str) else (raw_args or {})
             calls.append(
                 ToolCallRequest(
                     tool_name=fn["name"],
@@ -547,9 +562,10 @@ class OpenAIBackend:
                     call_id=tc.get("id"),
                 )
             )
+        final_text = _strip_think_tags(str(msg.get("content") or ""))
         return BackendTurn(
             tool_calls=calls,
-            final_response=msg.get("content") or "",
+            final_response=final_text,
             raw_tool_calls=raw_calls,
         )
 
@@ -703,7 +719,21 @@ def create_backend(config: GauntletConfig | None = None) -> AgentBackend:
     if backend_key == "openai":
         if not cfg.openai_api_key:
             raise ValueError("OPENAI_API_KEY is required when backend='openai'.")
-        return OpenAIBackend(api_key=cfg.openai_api_key, model=cfg.model or "gpt-4o-mini")
+        return OpenAIBackend(
+            api_key=cfg.openai_api_key,
+            model=cfg.model or "gpt-4o-mini",
+            base_url=cfg.openai_base_url,
+            provider_name="openai",
+        )
+    if backend_key == "groq":
+        if not cfg.groq_api_key:
+            raise ValueError("GROQ_API_KEY is required when backend='groq'.")
+        return OpenAIBackend(
+            api_key=cfg.groq_api_key,
+            model=cfg.model or "openai/gpt-oss-20b",
+            base_url="https://api.groq.com/openai/v1",
+            provider_name="groq",
+        )
     if backend_key == "gemini":
         if not cfg.gemini_api_key:
             raise ValueError("GEMINI_API_KEY is required when backend='gemini'.")

@@ -372,3 +372,46 @@ async def test_backend_factory_errors_and_mocked_llm_backends(monkeypatch) -> No
     assert recovered.final_response == "Recovered"
     assert attempts["count"] == 2
     assert len(sleep_calls) == 1
+
+    # Verify Groq backend factory, custom OPENAI_BASE_URL, None tool_calls, and <think> stripping
+    with pytest.raises(ValueError, match="GROQ_API_KEY"):
+        create_backend(GauntletConfig(backend="groq", groq_api_key=""))
+
+    groq_backend = create_backend(GauntletConfig(backend="groq", groq_api_key="gsk_test"))
+    assert groq_backend.name == "groq:openai/gpt-oss-20b"
+
+    posted_urls: list[str] = []
+
+    class GroqCaptureClient(FakeClient):
+        async def post(self, url, *args, **kwargs):
+            del args, kwargs
+            posted_urls.append(url)
+            return RetryResp(
+                200,
+                {
+                    "choices": [
+                        {
+                            "message": {
+                                "content": "<think>internal</think>Final clean reply.",
+                                "tool_calls": None,
+                            }
+                        }
+                    ]
+                },
+            )
+
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kwargs: GroqCaptureClient({}))
+    groq_turn = await groq_backend.next_action("sys", "hi", [], [])
+    assert posted_urls[-1] == "https://api.groq.com/openai/v1/chat/completions"
+    assert groq_turn.tool_calls == []
+    assert groq_turn.final_response == "Final clean reply."
+
+    custom_oa = create_backend(
+        GauntletConfig(
+            backend="openai",
+            openai_api_key="sk-custom",
+            openai_base_url="https://custom.llm.internal/v1/",
+        )
+    )
+    await custom_oa.next_action("sys", "hi", [], [])
+    assert posted_urls[-1] == "https://custom.llm.internal/v1/chat/completions"

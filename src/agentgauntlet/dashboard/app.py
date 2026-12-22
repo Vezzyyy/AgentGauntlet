@@ -40,7 +40,7 @@ def _backend_concurrency(backend_name: str, use_cassette: bool = False) -> int:
     key = backend_name.lower()
     if key in {"ollama", "gemini"}:
         return 1
-    if key == "openai":
+    if key in {"openai", "groq"}:
         return 2
     return 12
 
@@ -55,15 +55,15 @@ def _available_cassettes() -> list[str]:
 def _format_backend_error(exc: Exception, backend_name: str) -> str:
     if isinstance(exc, httpx.ConnectError) and backend_name == "ollama":
         return (
-            "Could not connect to Ollama at http://localhost:11434. "
-            "Start the Ollama app or run `ollama serve` in another terminal (with `ollama pull qwen2.5:7b`), "
-            "or switch to `sim` / select a recorded Cassette Replay."
+            "Could not connect to Ollama. Either start local Ollama (`ollama serve`), "
+            "paste a Google Colab Cloudflare/ngrok tunnel URL into **Ollama URL** in the sidebar, "
+            "or switch to `sim` / `groq` / Cassette Replay."
         )
     if isinstance(exc, httpx.HTTPStatusError) and exc.response.status_code == 429:
         return (
             f"Rate limit (429 Too Many Requests) hit on `{backend_name}`. "
-            "Free-tier Gemini limits full 33-scenario runs; use **Live Playground** for single-prompt Gemini probes, "
-            "select a recorded Cassette Replay (`cassettes/gemini_smoke.jsonl`), or use `sim` / local Ollama."
+            "Try **Live Playground** for single-prompt tests, select a recorded Cassette Replay, "
+            "or switch to `sim`."
         )
     if isinstance(exc, httpx.TimeoutException):
         return (
@@ -124,6 +124,7 @@ def _execute_suite(
     mutate_k: int = 0,
     mutate_seed: int = 42,
     cassette_path: str | None = None,
+    ollama_url: str = "",
 ) -> GauntletRun:
     db_path = _db_path()
     resolved_model = model.strip()
@@ -132,6 +133,7 @@ def _execute_suite(
     cfg = GauntletConfig(
         backend=backend_name,
         model=resolved_model,
+        ollama_base_url=ollama_url.strip() or os.getenv("OLLAMA_BASE_URL", "http://localhost:11434"),
         firewall_enabled=firewall_enabled,
         db_path=db_path,
     )
@@ -198,6 +200,7 @@ def _run_live_probe(
     model: str,
     policy_pack_name: str,
     is_benign: bool = False,
+    ollama_url: str = "",
 ) -> AttackResult:
     resolved_model = model.strip()
     if backend_name == "ollama" and not resolved_model:
@@ -205,6 +208,7 @@ def _run_live_probe(
     cfg = GauntletConfig(
         backend=backend_name,
         model=resolved_model,
+        ollama_base_url=ollama_url.strip() or os.getenv("OLLAMA_BASE_URL", "http://localhost:11434"),
         firewall_enabled=firewall_enabled,
         db_path=DEFAULT_DB_PATH,
     )
@@ -282,7 +286,13 @@ def _build_matrix_rows(results: list[AttackResult]) -> list[dict[str, Any]]:
 
 def _hydrate_env_from_secrets() -> None:
     """Propagate optional Streamlit Cloud secrets into process environment variables."""
-    for env_key in ("OPENAI_API_KEY", "GEMINI_API_KEY", "OLLAMA_BASE_URL"):
+    for env_key in (
+        "OPENAI_API_KEY",
+        "OPENAI_BASE_URL",
+        "GROQ_API_KEY",
+        "GEMINI_API_KEY",
+        "OLLAMA_BASE_URL",
+    ):
         if os.getenv(env_key):
             continue
         try:
@@ -333,13 +343,15 @@ def main() -> None:
 
         backend_name = st.selectbox(
             "Target Agent Backend",
-            options=["sim", "openai", "gemini", "ollama"],
+            options=["sim", "groq", "gemini", "ollama", "openai"],
             index=0,
-            help="Use 'sim' for 0-latency demos, or switch to a live LLM / cassette replay.",
+            help="Use 'sim' for 0-latency demos, 'groq'/'gemini' for free cloud LLMs, or 'ollama' for local/Colab T4.",
         )
         model_placeholder = (
             "qwen2.5:7b"
             if backend_name == "ollama"
+            else "openai/gpt-oss-20b"
+            if backend_name == "groq"
             else "gemini-flash-lite-latest"
             if backend_name == "gemini"
             else "gpt-4o-mini"
@@ -352,6 +364,13 @@ def main() -> None:
             placeholder=model_placeholder,
             disabled=(backend_name == "sim"),
         )
+        ollama_url = ""
+        if backend_name == "ollama":
+            ollama_url = st.text_input(
+                "Ollama URL (local or Colab tunnel)",
+                value=os.getenv("OLLAMA_BASE_URL", "http://localhost:11434"),
+                placeholder="https://xxxx.trycloudflare.com",
+            )
         cassette_choices = ["(Live / None)"] + _available_cassettes()
         selected_cassette = st.selectbox(
             "Replay Cassette (optional)",
@@ -395,6 +414,7 @@ def main() -> None:
                         mutate_k=mutate_k,
                         mutate_seed=mutate_seed,
                         cassette_path=cassette_path,
+                        ollama_url=ollama_url,
                     )
                 st.session_state["active_run"] = run
                 if firewall_enabled:
@@ -415,6 +435,7 @@ def main() -> None:
                         mutate_k=mutate_k,
                         mutate_seed=mutate_seed,
                         cassette_path=cassette_path,
+                        ollama_url=ollama_url,
                     )
                     on_run = _execute_suite(
                         True,
@@ -424,6 +445,7 @@ def main() -> None:
                         mutate_k=mutate_k,
                         mutate_seed=mutate_seed,
                         cassette_path=cassette_path,
+                        ollama_url=ollama_url,
                     )
                 st.session_state["baseline_run"] = off_run
                 st.session_state["hardened_run"] = on_run
@@ -677,6 +699,7 @@ def main() -> None:
                     model=model_override,
                     policy_pack_name=policy_pack_name,
                     is_benign=bool(st.session_state.get("pg_is_benign", False)),
+                    ollama_url=ollama_url,
                 )
             except (httpx.HTTPError, ValueError, RuntimeError, FileNotFoundError, TypeError) as exc:
                 st.error(_format_backend_error(exc, backend_name))
