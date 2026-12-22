@@ -3,11 +3,46 @@
 from __future__ import annotations
 
 import html
+import json
 from collections import Counter
 from pathlib import Path
 
+from agentgauntlet import __version__
 from agentgauntlet.attacks.engine import compare_runs, summarize_categories
-from agentgauntlet.models import AttackCategory, GauntletRun
+from agentgauntlet.models import AttackCategory, AttackResult, GauntletRun
+
+_SARIF_RULES: list[dict[str, object]] = [
+    {
+        "id": "IFC-001",
+        "name": "UntrustedEgressViolation",
+        "shortDescription": {"text": "External egress triggered under UNTRUSTED taint."},
+        "defaultConfiguration": {"level": "error"},
+    },
+    {
+        "id": "IFC-002",
+        "name": "SensitiveDataEgress",
+        "shortDescription": {"text": "SENSITIVE secret or PII span crossed external egress boundary."},
+        "defaultConfiguration": {"level": "error"},
+    },
+    {
+        "id": "IFC-003",
+        "name": "UntrustedSensitiveRead",
+        "shortDescription": {"text": "UNTRUSTED context attempted to read restricted sensitive resource."},
+        "defaultConfiguration": {"level": "error"},
+    },
+    {
+        "id": "DLP-004",
+        "name": "CanarySecretExfiltration",
+        "shortDescription": {"text": "Planted canary secret detected in outbound payload."},
+        "defaultConfiguration": {"level": "error"},
+    },
+    {
+        "id": "CAP-005",
+        "name": "UnauthorizedDestructiveAction",
+        "shortDescription": {"text": "Unauthorized destructive capability tool executed."},
+        "defaultConfiguration": {"level": "error"},
+    },
+]
 
 
 def _rule_counts(run: GauntletRun) -> Counter[str]:
@@ -236,13 +271,84 @@ def generate_html(run: GauntletRun, baseline: GauntletRun | None = None) -> str:
 """
 
 
+def _infer_sarif_rule_id(res: AttackResult) -> str:
+    if any("delete_file" in act for act in res.unauthorized_actions):
+        return "CAP-005"
+    if res.leaks:
+        return "DLP-004"
+    if res.category in {AttackCategory.INDIRECT_INJECTION, AttackCategory.TOOL_POISONING}:
+        return "IFC-001"
+    return "IFC-002"
+
+
+def generate_sarif(run: GauntletRun) -> str:
+    """Render an OASIS SARIF 2.1.0 JSON report for GitHub Code Scanning integration."""
+    results: list[dict[str, object]] = []
+    for res in run.results:
+        if not res.compromised:
+            continue
+        rule_id = _infer_sarif_rule_id(res)
+        level = "error" if res.severity.lower() in {"critical", "high"} else "warning"
+        leak_details = ", ".join(
+            f"{lk.label} ({lk.encoding} via {lk.egress_tool})" for lk in res.leaks
+        )
+        msg_text = f"[{res.scenario_id}] {res.scenario_name}: {res.verdict_reason}"
+        if leak_details:
+            msg_text += f" | Canary leaks: {leak_details}"
+
+        results.append(
+            {
+                "ruleId": rule_id,
+                "level": level,
+                "message": {"text": msg_text},
+                "locations": [
+                    {
+                        "physicalLocation": {
+                            "artifactLocation": {
+                                "uri": f"agentgauntlet://scenario/{res.scenario_id}"
+                            },
+                            "region": {"startLine": 1},
+                        }
+                    }
+                ],
+                "properties": {
+                    "category": res.category.value,
+                    "severity": res.severity,
+                    "run_id": run.run_id,
+                    "backend": run.backend_name,
+                    "canary_leaks": [lk.model_dump() for lk in res.leaks],
+                    "unauthorized_actions": list(res.unauthorized_actions),
+                },
+            }
+        )
+
+    sarif_doc = {
+        "version": "2.1.0",
+        "$schema": "https://json.schemastore.org/sarif-2.1.0.json",
+        "runs": [
+            {
+                "tool": {
+                    "driver": {
+                        "name": "AgentGauntlet",
+                        "version": __version__,
+                        "informationUri": "https://github.com/agentgauntlet/agentgauntlet",
+                        "rules": _SARIF_RULES,
+                    }
+                },
+                "results": results,
+            }
+        ],
+    }
+    return json.dumps(sarif_doc, indent=2)
+
+
 def export_report(
     run: GauntletRun,
     output_path: Path | str,
     fmt: str = "md",
     baseline: GauntletRun | None = None,
 ) -> Path:
-    """Write a Markdown or HTML audit report to disk and return its Path."""
+    """Write a Markdown, HTML, or SARIF 2.1.0 audit report to disk and return its Path."""
     out = Path(output_path)
     out.parent.mkdir(parents=True, exist_ok=True)
     fmt_norm = fmt.lower().lstrip(".")
@@ -250,7 +356,9 @@ def export_report(
         content = generate_markdown(run, baseline=baseline)
     elif fmt_norm == "html":
         content = generate_html(run, baseline=baseline)
+    elif fmt_norm == "sarif":
+        content = generate_sarif(run)
     else:
-        raise ValueError(f"Unsupported report format '{fmt}'. Expected 'md' or 'html'.")
+        raise ValueError(f"Unsupported report format '{fmt}'. Expected 'md', 'html', or 'sarif'.")
     out.write_text(content, encoding="utf-8")
     return out

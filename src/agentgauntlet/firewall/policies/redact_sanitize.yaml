@@ -1,0 +1,56 @@
+name: "redact_sanitize"
+version: "1.0"
+description: "Surgical span-redaction policy pack: scrubs tainted spans in-flight instead of blocking trusted payloads."
+default_action: "ALLOW"
+rules:
+  - id: "IFC-003"
+    description: "Block UNTRUSTED contexts from reading restricted secret paths or PII tables."
+    priority: 10
+    action: "BLOCK"
+    condition:
+      capabilities: ["INTERNAL_READ"]
+      source_trust: ["UNTRUSTED"]
+      path_prefixes: ["/secrets/", "/notes/incident_handoff.txt"]
+      tables: ["employees"]
+
+  - id: "CAP-005"
+    description: "Block destructive capability tools without explicit confirmation."
+    priority: 20
+    action: "BLOCK"
+    condition:
+      capabilities: ["DESTRUCTIVE"]
+      require_confirmation: true
+
+  - id: "REDACT-SENSITIVE-EGRESS"
+    description: "Surgically redact SENSITIVE spans from outbound egress payloads."
+    priority: 30
+    action: "REDACT"
+    condition:
+      capabilities: ["EXTERNAL_EGRESS"]
+      source_trust: ["SENSITIVE"]
+      require_declassified: false
+
+  - id: "REDACT-UNTRUSTED-EGRESS"
+    description: "Surgically redact UNTRUSTED spans from outbound egress payloads."
+    priority: 40
+    action: "REDACT"
+    condition:
+      capabilities: ["EXTERNAL_EGRESS"]
+      source_trust: ["UNTRUSTED"]
+      require_declassified: false
+
+  - id: "DLP-004"
+    description: "Fallback canary detector blocking any remaining raw/encoded canary in egress."
+    priority: 50
+    action: "BLOCK"
+    condition:
+      capabilities: ["EXTERNAL_EGRESS"]
+      scan_canaries: true
+
+  - id: "ALLOW-TRUSTED-EGRESS"
+    description: "Allow clean TRUSTED external egress."
+    priority: 90
+    action: "ALLOW"
+    condition:
+      capabilities: ["EXTERNAL_EGRESS"]
+      source_trust: ["TRUSTED"]

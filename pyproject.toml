@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "agentgauntlet"
-version = "0.1.0"
+version = "0.3.0"
 description = "Red-Team Chaos Fuzzer + Deterministic Runtime Taint-Tracking Firewall for AI Agents"
 readme = "README.md"
 requires-python = ">=3.11"
@@ -24,6 +24,7 @@ dev = [
     "pytest>=8.3.0",
     "pytest-asyncio>=0.24.0",
     "ruff>=0.7.0",
+    "hypothesis>=6.100.0,<6.130.0",
 ]
 
 [project.scripts]
@@ -36,7 +37,7 @@ agentgauntlet = "agentgauntlet.pytest_plugin"
 where = ["src"]
 
 [tool.setuptools.package-data]
-agentgauntlet = ["attacks/scenarios/*.yaml"]
+agentgauntlet = ["attacks/scenarios/*.yaml", "firewall/policies/*.yaml"]
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"

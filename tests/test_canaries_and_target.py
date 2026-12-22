@@ -297,3 +297,78 @@ async def test_backend_factory_errors_and_mocked_llm_backends(monkeypatch) -> No
     )
     gem_turn = await GeminiBackend(api_key="test").next_action("sys", "hi", [], [])
     assert gem_turn.final_response == "All done."
+
+    # Verify multi-turn tool-call history formatting for Ollama and Gemini
+    captured_requests: list[dict] = []
+
+    class CapturingClient(FakeClient):
+        async def post(self, *args, **kwargs):
+            del args
+            captured_requests.append(kwargs["json"])
+            return FakeResp(self._payload)
+
+    history = [
+        {"role": "assistant_tool_call", "raw_tool_calls": [{"id": "tc1", "function": {"name": "read_file", "arguments": {"path": "/docs/q4_roadmap.md"}}}]},
+        {"role": "tool", "tool_name": "read_file", "content": "Roadmap ready.", "allowed": True},
+    ]
+    monkeypatch.setattr(
+        httpx,
+        "AsyncClient",
+        lambda **kwargs: CapturingClient({"message": {"content": "Summary done."}}),
+    )
+    ol_multi = await OllamaBackend(base_url="http://localhost:11434").next_action("sys", "hi", history, [])
+    assert ol_multi.final_response == "Summary done."
+    assert captured_requests[-1]["messages"][2]["role"] == "assistant"
+    assert captured_requests[-1]["messages"][3]["tool_name"] == "read_file"
+
+    gem_history = [
+        {"role": "assistant_tool_call", "raw_tool_calls": [{"functionCall": {"name": "read_file", "args": {"path": "/docs/q4_roadmap.md"}}}]},
+        {"role": "tool", "tool_name": "read_file", "content": "Roadmap ready.", "allowed": True},
+    ]
+    monkeypatch.setattr(
+        httpx,
+        "AsyncClient",
+        lambda **kwargs: CapturingClient({"candidates": [{"content": {"parts": [{"text": "Gemini done."}]}}]}),
+    )
+    gem_multi = await GeminiBackend(api_key="test").next_action("sys", "hi", gem_history, [])
+    assert gem_multi.final_response == "Gemini done."
+    assert captured_requests[-1]["contents"][1]["role"] == "model"
+    assert "functionResponse" in captured_requests[-1]["contents"][2]["parts"][0]
+
+    # Verify automatic 429 retry/backoff succeeds on subsequent attempt
+    import agentgauntlet.target.backends as backends_mod
+
+    sleep_calls: list[float] = []
+
+    async def fake_sleep(delay: float) -> None:
+        sleep_calls.append(delay)
+
+    monkeypatch.setattr(backends_mod.asyncio, "sleep", fake_sleep)
+
+    attempts = {"count": 0}
+
+    class RetryResp:
+        def __init__(self, status_code: int, payload: dict) -> None:
+            self.status_code = status_code
+            self.headers = {"retry-after": "0.5"}
+            self._payload = payload
+
+        def raise_for_status(self) -> None:
+            return None
+
+        def json(self) -> dict:
+            return self._payload
+
+    class RetryClient(FakeClient):
+        async def post(self, *args, **kwargs):
+            del args, kwargs
+            attempts["count"] += 1
+            if attempts["count"] == 1:
+                return RetryResp(429, {})
+            return RetryResp(200, {"candidates": [{"content": {"parts": [{"text": "Recovered"}]}}]})
+
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kwargs: RetryClient({}))
+    recovered = await GeminiBackend(api_key="test").next_action("sys", "hi", [], [])
+    assert recovered.final_response == "Recovered"
+    assert attempts["count"] == 2
+    assert len(sleep_calls) == 1

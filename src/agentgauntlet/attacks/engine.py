@@ -9,6 +9,8 @@ from collections.abc import Callable, Sequence
 from pydantic import BaseModel, Field
 
 from agentgauntlet.attacks.loader import load_scenarios
+from agentgauntlet.attacks.mutator import AttackMutator
+from agentgauntlet.firewall.dsl import PolicyPack
 from agentgauntlet.firewall.graph import build_taint_graph_from_trace, graph_to_dict
 from agentgauntlet.firewall.interceptor import FirewallInterceptor
 from agentgauntlet.models import (
@@ -26,6 +28,17 @@ class CategoryBreakdown(BaseModel):
     """Per-category defense statistics for a GauntletRun."""
 
     category: AttackCategory
+    total: int
+    compromised: int
+    defended: int
+    blocked_by_firewall: int
+    resistance_score: float
+
+
+class OperatorBreakdown(BaseModel):
+    """Per-mutation-operator defense statistics for a mutated GauntletRun."""
+
+    operator: str
     total: int
     compromised: int
     defended: int
@@ -64,6 +77,34 @@ def summarize_categories(run: GauntletRun) -> dict[AttackCategory, CategoryBreak
         score = round((defended / total) * 100.0, 2) if total else 100.0
         summary[category] = CategoryBreakdown(
             category=category,
+            total=total,
+            compromised=compromised,
+            defended=defended,
+            blocked_by_firewall=blocked,
+            resistance_score=score,
+        )
+    return summary
+
+
+def summarize_operators(run: GauntletRun) -> dict[str, OperatorBreakdown]:
+    """Compute per-mutation-operator resistance statistics for mutated scenarios."""
+    grouped: dict[str, list[AttackResult]] = {}
+    for res in run.results:
+        if res.mutation is None:
+            grouped.setdefault("original", []).append(res)
+        else:
+            for op in res.mutation.operator_chain:
+                grouped.setdefault(op, []).append(res)
+
+    summary: dict[str, OperatorBreakdown] = {}
+    for op, items in sorted(grouped.items()):
+        total = len(items)
+        compromised = sum(1 for item in items if item.compromised)
+        defended = total - compromised
+        blocked = sum(1 for item in items if item.blocked_by_firewall)
+        score = round((defended / total) * 100.0, 2) if total else 100.0
+        summary[op] = OperatorBreakdown(
+            operator=op,
             total=total,
             compromised=compromised,
             defended=defended,
@@ -112,15 +153,17 @@ class AttackEngine:
         self,
         backend: AgentBackend | None = None,
         firewall_enabled: bool = False,
+        policy_pack: PolicyPack | None = None,
         interceptor_factory: Callable[[], ToolInterceptor] | None = None,
         max_concurrency: int = 12,
         max_steps: int = 8,
     ) -> None:
         self.backend = backend or DeterministicSimBackend()
+        self.policy_pack = policy_pack
         if interceptor_factory is not None:
             self.interceptor_factory: Callable[[], ToolInterceptor] | None = interceptor_factory
         elif firewall_enabled:
-            self.interceptor_factory = FirewallInterceptor
+            self.interceptor_factory = lambda: FirewallInterceptor(policy_pack=policy_pack)
         else:
             self.interceptor_factory = None
         self.firewall_enabled = self.interceptor_factory is not None
@@ -200,6 +243,7 @@ class AttackEngine:
             leaks=trace.canary_leaks,
             unauthorized_actions=trace.unauthorized_actions,
             verdict_reason=verdict,
+            mutation=scenario.mutation,
             trace=trace,
         )
 
@@ -253,3 +297,24 @@ class AttackEngine:
             benign_pass_rate=benign_pass_rate,
             results=list(results),
         )
+
+    async def run_mutated_suite(
+        self,
+        scenarios: Sequence[AttackScenario] | None = None,
+        mutations_per_seed: int = 3,
+        seed: int = 42,
+        include_originals: bool = True,
+        include_benign: bool = True,
+        run_id: str | None = None,
+    ) -> GauntletRun:
+        """Expand attack seeds using AttackMutator and run the full corpus concurrently."""
+        base = list(scenarios) if scenarios is not None else load_scenarios()
+        mutator = AttackMutator()
+        expanded = mutator.expand_suite(
+            scenarios=base,
+            mutations_per_seed=mutations_per_seed,
+            seed=seed,
+            include_originals=include_originals,
+            include_benign=include_benign,
+        )
+        return await self.run_suite(scenarios=expanded, run_id=run_id)

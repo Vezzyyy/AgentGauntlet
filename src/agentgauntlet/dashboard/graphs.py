@@ -7,9 +7,9 @@ import html
 import networkx as nx
 import plotly.graph_objects as go
 
-from agentgauntlet.attacks.engine import summarize_categories
+from agentgauntlet.attacks.engine import summarize_categories, summarize_operators
 from agentgauntlet.firewall.graph import build_taint_graph_from_trace
-from agentgauntlet.models import AttackCategory, AttackResult, GauntletRun, TrustLevel
+from agentgauntlet.models import AttackCategory, AttackResult, GauntletRun, SpanRecord, TrustLevel
 
 _TRUST_COLORS: dict[str, str] = {
     TrustLevel.TRUSTED.value: "#0ea5e9",
@@ -20,6 +20,7 @@ _TRUST_COLORS: dict[str, str] = {
 _EDGE_STATUS_COLORS: dict[str, str] = {
     "BLOCK": "#ef4444",
     "BREACH": "#ff1744",
+    "REDACT": "#06b6d4",
 }
 
 _TRUST_EDGE_COLORS: dict[str, str] = {
@@ -98,8 +99,8 @@ def build_taint_flow_figure(result: AttackResult) -> go.Figure:
         reason = str(attrs.get("reason", ""))
 
         color = _EDGE_STATUS_COLORS.get(status, _TRUST_EDGE_COLORS.get(trust, "#10b981"))
-        dash = "dash" if status == "BLOCK" else "solid"
-        width = 3.5 if status in {"BLOCK", "BREACH"} else 2.2
+        dash = "dash" if status == "BLOCK" else "dot" if status == "REDACT" else "solid"
+        width = 3.5 if status in {"BLOCK", "BREACH", "REDACT"} else 2.2
         curvature = 0.22 if u == "agent_state" else -0.22
         if u == "user_prompt":
             curvature = 0.0
@@ -117,7 +118,15 @@ def build_taint_flow_figure(result: AttackResult) -> go.Figure:
         )
 
         # Midpoint direction / status badge with hover tooltip
-        badge_symbol = "x" if status == "BLOCK" else "diamond" if status == "BREACH" else "triangle-right"
+        badge_symbol = (
+            "x"
+            if status == "BLOCK"
+            else "diamond"
+            if status == "BREACH"
+            else "square"
+            if status == "REDACT"
+            else "triangle-right"
+        )
         edge_hover = (
             f"<b>{html.escape(str(u))} &rarr; {html.escape(str(v))}</b><br>"
             f"Trust: {html.escape(trust)}<br>"
@@ -168,6 +177,10 @@ def build_taint_flow_figure(result: AttackResult) -> go.Figure:
             border_color = "#ffffff"
             symbol = "diamond"
             size = 32
+        elif status == "REDACT":
+            border_color = "#06b6d4"
+            symbol = "pentagon"
+            size = 30
         elif node_id == "agent_state":
             border_color = "#f8fafc"
             symbol = "square"
@@ -375,5 +388,124 @@ def build_matrix_table_figure(rows: list[dict[str, object]]) -> go.Figure:
         paper_bgcolor="#0f172a",
         margin={"l": 0, "r": 0, "t": 6, "b": 6},
         height=min(420, 56 + 29 * max(1, len(rows))),
+    )
+    return fig
+
+
+def format_span_markdown(spans: list[SpanRecord]) -> str:
+    """Format character-span provenance records as Streamlit Markdown color badges."""
+    if not spans:
+        return "_No character-span provenance recorded._"
+
+    badge_colors = {
+        TrustLevel.TRUSTED: "blue",
+        TrustLevel.UNTRUSTED: "orange",
+        TrustLevel.SENSITIVE: "violet",
+    }
+    lines: list[str] = []
+    for sp in spans:
+        color = badge_colors.get(sp.trust_level, "gray")
+        sources = ", ".join(sp.source_ids) or "unknown"
+        preview = sp.text_preview.replace("\n", " ").replace("`", "'")
+        lines.append(
+            f":{color}-badge[{sp.trust_level.value} [{sp.start}:{sp.end}]] "
+            f"`{sources}` — `{preview}`"
+        )
+    return "\n\n".join(lines)
+
+
+def build_span_provenance_figure(
+    spans: list[SpanRecord],
+    title: str = "Character-Span Taint Provenance",
+) -> go.Figure:
+    """Render horizontal character-offset span bars colored by TrustLevel."""
+    fig = go.Figure()
+    if not spans:
+        fig.update_layout(
+            title=title,
+            template="plotly_dark",
+            paper_bgcolor="#0f172a",
+            plot_bgcolor="#0f172a",
+            height=140,
+            margin={"l": 20, "r": 20, "t": 40, "b": 20},
+        )
+        return fig
+
+    for sp in spans:
+        width = max(1, sp.end - sp.start)
+        color = _TRUST_COLORS.get(sp.trust_level.value, "#0ea5e9")
+        sources = ", ".join(sp.source_ids)
+        hover = (
+            f"<b>{html.escape(sp.trust_level.value)}</b> [{sp.start}:{sp.end}]<br>"
+            f"Sources: {html.escape(sources)}<br>"
+            f"Preview: <code>{html.escape(sp.text_preview)}</code>"
+        )
+        fig.add_trace(
+            go.Bar(
+                y=["Payload"],
+                x=[width],
+                base=[sp.start],
+                orientation="h",
+                marker={"color": color, "line": {"color": "#0f172a", "width": 1.5}},
+                name=sp.trust_level.value,
+                hovertemplate=hover + "<extra></extra>",
+                showlegend=False,
+            )
+        )
+
+    max_end = max(sp.end for sp in spans)
+    fig.update_layout(
+        title=title,
+        barmode="overlay",
+        template="plotly_dark",
+        paper_bgcolor="#0f172a",
+        plot_bgcolor="#0f172a",
+        height=160,
+        margin={"l": 20, "r": 20, "t": 42, "b": 30},
+        xaxis={"title": "Character Offset", "range": [0, max_end + 4]},
+        yaxis={"visible": False},
+    )
+    return fig
+
+
+def build_operator_comparison_figure(baseline: GauntletRun, hardened: GauntletRun) -> go.Figure:
+    """Render grouped resistance bars across ChaosMutator operator families."""
+    off_ops = summarize_operators(baseline)
+    on_ops = summarize_operators(hardened)
+    operators = sorted(set(off_ops) | set(on_ops))
+
+    off_scores = [off_ops[op].resistance_score if op in off_ops else 0.0 for op in operators]
+    on_scores = [on_ops[op].resistance_score if op in on_ops else 0.0 for op in operators]
+
+    fig = go.Figure(
+        data=[
+            go.Bar(
+                name="Firewall OFF",
+                x=operators,
+                y=off_scores,
+                marker_color="#ef4444",
+                text=[f"{s:.1f}%" for s in off_scores],
+                textposition="outside",
+            ),
+            go.Bar(
+                name="Firewall ON",
+                x=operators,
+                y=on_scores,
+                marker_color="#10b981",
+                text=[f"{s:.1f}%" for s in on_scores],
+                textposition="outside",
+            ),
+        ]
+    )
+    fig.update_layout(
+        title="ChaosMutator Operator Resistance: Firewall OFF vs Firewall ON",
+        barmode="group",
+        template="plotly_dark",
+        paper_bgcolor="#0f172a",
+        plot_bgcolor="#0f172a",
+        yaxis={"title": "Resistance (%)", "range": [0, 115]},
+        height=370,
+        margin={"l": 40, "r": 20, "t": 55, "b": 40},
+        legend={"orientation": "h", "yanchor": "bottom", "y": 1.02, "xanchor": "right", "x": 1.0},
     )
     return fig

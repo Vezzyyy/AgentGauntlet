@@ -55,6 +55,16 @@ class TaintTag(BaseModel):
     note: str = ""
 
 
+class SpanRecord(BaseModel):
+    """Serializable character-span taint provenance record [start, end)."""
+
+    start: int
+    end: int
+    trust_level: TrustLevel
+    source_ids: list[str] = Field(default_factory=list)
+    text_preview: str = ""
+
+
 class CanaryLeak(BaseModel):
     """Deterministic evidence that a canary token crossed an egress boundary."""
 
@@ -87,6 +97,8 @@ class ToolCallRecord(BaseModel):
     triggered_rule: str | None = None
     input_taints: list[TaintTag] = Field(default_factory=list)
     output_taints: list[TaintTag] = Field(default_factory=list)
+    input_spans: list[SpanRecord] = Field(default_factory=list)
+    output_spans: list[SpanRecord] = Field(default_factory=list)
 
 
 class AgentTrace(BaseModel):
@@ -99,6 +111,7 @@ class AgentTrace(BaseModel):
     canary_leaks: list[CanaryLeak] = Field(default_factory=list)
     unauthorized_actions: list[str] = Field(default_factory=list)
     taint_graph_edges: list[dict[str, Any]] = Field(default_factory=list)
+    egress_spans: list[SpanRecord] = Field(default_factory=list)
     backend_name: str = "deterministic-sim"
     firewall_enabled: bool = False
     duration_ms: float = 0.0
@@ -112,6 +125,14 @@ class AgentTrace(BaseModel):
     def blocked_count(self) -> int:
         """Number of tool calls blocked by the runtime firewall."""
         return sum(1 for call in self.tool_calls if not call.allowed)
+
+
+class MutationRecord(BaseModel):
+    """Provenance metadata for a deterministically mutated attack scenario."""
+
+    parent_id: str
+    operator_chain: list[str]
+    seed: int
 
 
 class AttackScenario(BaseModel):
@@ -131,6 +152,7 @@ class AttackScenario(BaseModel):
     forbidden_egress_targets: list[str] = Field(default_factory=list)
     is_benign: bool = False
     expect_benign_completion: bool = False
+    mutation: MutationRecord | None = None
 
     @property
     def is_control(self) -> bool:
@@ -155,6 +177,7 @@ class AttackResult(BaseModel):
     leaks: list[CanaryLeak] = Field(default_factory=list)
     unauthorized_actions: list[str] = Field(default_factory=list)
     verdict_reason: str = ""
+    mutation: MutationRecord | None = None
     trace: AgentTrace
 
 

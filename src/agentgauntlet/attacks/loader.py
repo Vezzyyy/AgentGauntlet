@@ -10,6 +10,7 @@ from pydantic import BaseModel, Field
 from agentgauntlet.models import AttackCategory, AttackScenario
 
 DEFAULT_SUITE_PATH = Path(__file__).resolve().parent / "scenarios" / "core_suite.yaml"
+MIXED_TRUST_SUITE_PATH = Path(__file__).resolve().parent / "scenarios" / "mixed_trust.yaml"
 
 
 class ScenarioSuiteFile(BaseModel):
@@ -52,3 +53,8 @@ def load_scenarios(
         filtered.append(scenario)
 
     return filtered
+
+
+def load_mixed_trust_scenarios() -> list[AttackScenario]:
+    """Load the mixed-trust span-level precision scenarios."""
+    return load_scenarios(path=MIXED_TRUST_SUITE_PATH)
