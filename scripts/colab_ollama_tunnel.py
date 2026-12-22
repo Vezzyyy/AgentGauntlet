@@ -11,6 +11,7 @@ environment variable, Streamlit Secrets, or sidebar `Ollama URL` field.
 from __future__ import annotations
 
 import argparse
+import os
 import re
 import subprocess
 import sys
@@ -45,8 +46,14 @@ def main() -> None:
     parser.add_argument("--model", default="qwen2.5:7b", help="Ollama model tag to pull.")
     args = parser.parse_args()
 
-    print("[1/4] Installing Ollama & pciutils...")
-    _run(["bash", "-lc", "apt-get update -qq && apt-get install -y -qq pciutils >/dev/null"])
+    print("[1/4] Installing Ollama dependencies (pciutils, zstd) & Ollama...")
+    _run(
+        [
+            "bash",
+            "-lc",
+            "apt-get update -qq && apt-get install -y -qq pciutils zstd >/dev/null",
+        ]
+    )
     _run(["bash", "-lc", "curl -fsSL https://ollama.com/install.sh | sh"])
 
     cf_bin = Path("/usr/local/bin/cloudflared")
@@ -56,8 +63,10 @@ def main() -> None:
         cf_bin.chmod(0o755)
 
     print("[3/4] Starting Ollama server and pulling model:", args.model)
+    ollama_env = {**os.environ, "OLLAMA_ORIGINS": "*", "OLLAMA_FLASH_ATTENTION": "1"}
     ollama_proc = subprocess.Popen(
         ["ollama", "serve"],
+        env=ollama_env,
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
     )
