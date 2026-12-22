@@ -63,7 +63,12 @@ def main() -> None:
         cf_bin.chmod(0o755)
 
     print("[3/4] Starting Ollama server and pulling model:", args.model)
-    ollama_env = {**os.environ, "OLLAMA_ORIGINS": "*", "OLLAMA_FLASH_ATTENTION": "1"}
+    ollama_env = {
+        **os.environ,
+        "OLLAMA_HOST": "127.0.0.1:11434",
+        "OLLAMA_ORIGINS": "*",
+        "OLLAMA_FLASH_ATTENTION": "1",
+    }
     ollama_proc = subprocess.Popen(
         ["ollama", "serve"],
         env=ollama_env,
@@ -75,7 +80,14 @@ def main() -> None:
 
     print("[4/4] Opening Cloudflare Quick Tunnel -> http://127.0.0.1:11434 ...")
     tunnel_proc = subprocess.Popen(
-        [str(cf_bin), "tunnel", "--url", "http://127.0.0.1:11434"],
+        [
+            str(cf_bin),
+            "tunnel",
+            "--url",
+            "http://127.0.0.1:11434",
+            "--http-host-header",
+            "localhost:11434",
+        ],
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
         text=True,
