@@ -280,6 +280,20 @@ def _build_matrix_rows(results: list[AttackResult]) -> list[dict[str, Any]]:
     return rows
 
 
+def _hydrate_env_from_secrets() -> None:
+    """Propagate optional Streamlit Cloud secrets into process environment variables."""
+    for env_key in ("OPENAI_API_KEY", "GEMINI_API_KEY", "OLLAMA_BASE_URL"):
+        if os.getenv(env_key):
+            continue
+        try:
+            if env_key in st.secrets:
+                val = str(st.secrets[env_key]).strip()
+                if val:
+                    os.environ[env_key] = val
+        except (KeyError, AttributeError, OSError, RuntimeError, FileNotFoundError):
+            continue
+
+
 def main() -> None:
     """Render the AgentGauntlet Streamlit dashboard."""
     st.set_page_config(
@@ -287,6 +301,7 @@ def main() -> None:
         page_icon="🛡️",
         layout="wide",
     )
+    _hydrate_env_from_secrets()
     _init_session_state()
 
     st.title("AgentGauntlet — Red-Team Fuzzer & Runtime Taint-Tracking Firewall")
