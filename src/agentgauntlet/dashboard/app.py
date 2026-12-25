@@ -38,9 +38,9 @@ def _backend_concurrency(backend_name: str, use_cassette: bool = False) -> int:
     if use_cassette:
         return 12
     key = backend_name.lower()
-    if key in {"ollama", "gemini"}:
+    if key in {"ollama", "gemini", "groq"}:
         return 1
-    if key in {"openai", "groq"}:
+    if key == "openai":
         return 2
     return 12
 

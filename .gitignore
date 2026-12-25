@@ -30,7 +30,10 @@ cassettes/*.jsonl
 *.sqlite
 *.sqlite3
 
-# IDE / OS
+# IDE / OS / Local Secrets
+.env
+.env.*
+.streamlit/secrets.toml
 .vscode/
 .idea/
 .DS_Store

@@ -139,9 +139,9 @@ def _default_concurrency(backend: str, cassette_mode: str) -> int:
     if cassette_mode.lower() == "replay":
         return 12
     b = backend.lower()
-    if b == "ollama":
+    if b in {"ollama", "gemini", "groq"}:
         return 1
-    if b in {"gemini", "openai", "groq"}:
+    if b == "openai":
         return 2
     return 12
 

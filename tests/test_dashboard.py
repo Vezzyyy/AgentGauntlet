@@ -76,7 +76,7 @@ def test_streamlit_app_end_to_end_smoke(tmp_path: Path, monkeypatch) -> None:
 def test_dashboard_backend_concurrency_and_friendly_errors() -> None:
     assert _backend_concurrency("ollama") == 1
     assert _backend_concurrency("gemini") == 1
-    assert _backend_concurrency("groq") == 2
+    assert _backend_concurrency("groq") == 1
     assert _backend_concurrency("sim") == 12
     assert _backend_concurrency("gemini", use_cassette=True) == 12
 
